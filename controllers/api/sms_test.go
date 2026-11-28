@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gophish/gophish/config"
@@ -65,7 +66,7 @@ func (s *SMSTestSuite) TestSMSProfiles() {
 			"auth_token": "test_token"
 		}`,
 	}
-	body, err := json.Marshal(sms)
+	body, err := json.Marshal(rawSMS(sms))
 	s.Nil(err)
 	req = httptest.NewRequest(http.MethodPost, "/api/sms/", bytes.NewBuffer(body))
 	req.Header.Set("Content-Type", "application/json")
@@ -94,7 +95,7 @@ func (s *SMSTestSuite) TestSMSProfiles() {
 			"auth_token": "test_token"
 		}`,
 	}
-	body, err = json.Marshal(invalidSMS)
+	body, err = json.Marshal(rawSMS(invalidSMS))
 	s.Nil(err)
 	req = httptest.NewRequest(http.MethodPost, "/api/sms/", bytes.NewBuffer(body))
 	req.Header.Set("Content-Type", "application/json")
@@ -144,7 +145,7 @@ func (s *SMSTestSuite) TestSMSProfile() {
 
 	// Test PUT request
 	sms.Name = "Updated SMS Profile"
-	body, err := json.Marshal(sms)
+	body, err := json.Marshal(rawSMS(sms))
 	s.Nil(err)
 	req = httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/sms/%d", sms.Id), bytes.NewBuffer(body))
 	req.Header.Set("Content-Type", "application/json")
@@ -159,7 +160,7 @@ func (s *SMSTestSuite) TestSMSProfile() {
 	// Test PUT request - ID mismatch
 	originalId := sms.Id // Save the original ID
 	sms.Id = 999
-	body, err = json.Marshal(sms)
+	body, err = json.Marshal(rawSMS(sms))
 	s.Nil(err)
 	req = httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/sms/%d", originalId), bytes.NewBuffer(body))
 	req.Header.Set("Content-Type", "application/json")
@@ -243,4 +244,142 @@ func (s *SMSTestSuite) TestSendTestSMS() {
 
 func TestSMSTestSuite(t *testing.T) {
 	suite.Run(t, new(SMSTestSuite))
+}
+
+// rawSMS marshals with the provider secrets, as an API client sends them.
+type rawSMS models.SMS
+
+// smsCaptureWorker records the test SMS request instead of sending it.
+type smsCaptureWorker struct {
+	req *models.SMSRequest
+}
+
+func (w *smsCaptureWorker) Start()                                   {}
+func (w *smsCaptureWorker) LaunchCampaign(c models.Campaign)         {}
+func (w *smsCaptureWorker) SendTestEmail(*models.EmailRequest) error { return nil }
+func (w *smsCaptureWorker) SendTestSMS(s *models.SMSRequest) error   { w.req = s; return nil }
+
+func twilioConfig(sid, token string) string {
+	b, _ := json.Marshal(map[string]string{"account_sid": sid, "auth_token": token})
+	return string(b)
+}
+
+func createTwilioProfile(t *testing.T, tc *testContext) models.SMS {
+	t.Helper()
+	w := encryptionRequest(t, tc, tc.apiKey, http.MethodPost, "/api/sms/", map[string]interface{}{
+		"name": "twilio", "provider": "twilio", "from": "+15550001111",
+		"provider_config": twilioConfig("AC123", "tw-secret-token"),
+	})
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create sms profile: %d %s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "tw-secret-token") {
+		t.Fatalf("create response leaked the token: %s", w.Body.String())
+	}
+	s := models.SMS{}
+	if err := json.Unmarshal(w.Body.Bytes(), &s); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func storedTwilioToken(t *testing.T, id int64) string {
+	t.Helper()
+	s, err := models.GetSMS(id, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := models.TwilioConfig{}
+	if err := json.Unmarshal([]byte(s.ProviderConfig), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	return cfg.AuthToken
+}
+
+func putSMSProfile(t *testing.T, tc *testContext, id int64, provider, config string) (int, string) {
+	t.Helper()
+	w := encryptionRequest(t, tc, tc.apiKey, http.MethodPut, fmt.Sprintf("/api/sms/%d", id), map[string]interface{}{
+		"id": id, "name": "twilio", "provider": provider, "from": "+15550001111", "provider_config": config,
+	})
+	return w.Code, w.Body.String()
+}
+
+func TestSMSSecretNotReturnedByGet(t *testing.T) {
+	tc, _ := setupDialerTest(t)
+	s := createTwilioProfile(t, tc)
+	for _, path := range []string{"/api/sms/", fmt.Sprintf("/api/sms/%d", s.Id)} {
+		w := encryptionRequest(t, tc, tc.apiKey, http.MethodGet, path, nil)
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d", path, w.Code)
+		}
+		body := w.Body.String()
+		if strings.Contains(body, "tw-secret-token") {
+			t.Fatalf("GET %s leaked the token: %s", path, body)
+		}
+		if !strings.Contains(body, "AC123") {
+			t.Fatalf("GET %s dropped the account sid: %s", path, body)
+		}
+	}
+}
+
+func TestSMSSecretKeptWhenLeftEmpty(t *testing.T) {
+	tc, _ := setupDialerTest(t)
+	s := createTwilioProfile(t, tc)
+	code, body := putSMSProfile(t, tc, s.Id, "twilio", twilioConfig("AC123", ""))
+	if code != http.StatusOK {
+		t.Fatalf("update: %d %s", code, body)
+	}
+	if strings.Contains(body, "tw-secret-token") {
+		t.Fatalf("update response leaked the token: %s", body)
+	}
+	if got := storedTwilioToken(t, s.Id); got != "tw-secret-token" {
+		t.Fatalf("expected stored token kept, got %q", got)
+	}
+}
+
+func TestSMSSecretReplacedWhenTyped(t *testing.T) {
+	tc, _ := setupDialerTest(t)
+	s := createTwilioProfile(t, tc)
+	code, body := putSMSProfile(t, tc, s.Id, "twilio", twilioConfig("AC123", "new-token"))
+	if code != http.StatusOK {
+		t.Fatalf("update: %d %s", code, body)
+	}
+	if got := storedTwilioToken(t, s.Id); got != "new-token" {
+		t.Fatalf("expected new token, got %q", got)
+	}
+}
+
+func TestSMSSecretNotBorrowedAcrossProviders(t *testing.T) {
+	tc, _ := setupDialerTest(t)
+	s := createTwilioProfile(t, tc)
+	code, body := putSMSProfile(t, tc, s.Id, "nexmo", `{"api_key":"k","api_secret":""}`)
+	if code != http.StatusBadRequest {
+		t.Fatalf("switching provider reused the old secret: %d %s", code, body)
+	}
+}
+
+func TestSendTestSMSUsesStoredSecret(t *testing.T) {
+	tc := setupTest(t)
+	resetEncryptionForTest(t)
+	w := &smsCaptureWorker{}
+	tc.apiServer = NewServer(WithWorker(w))
+	s := createTwilioProfile(t, tc)
+	r := encryptionRequest(t, tc, tc.apiKey, http.MethodPost, "/api/util/send_test_sms", map[string]interface{}{
+		"phone":        "+15550002222",
+		"sms_template": map[string]interface{}{"text": "hi"},
+		"sms": map[string]interface{}{
+			"id": s.Id, "name": s.Name, "provider": "twilio", "from": "+15550001111",
+			"provider_config": twilioConfig("AC123", ""),
+		},
+	})
+	if r.Code != http.StatusOK || w.req == nil {
+		t.Fatalf("test sms not sent: %d %s", r.Code, r.Body.String())
+	}
+	cfg := models.TwilioConfig{}
+	if err := json.Unmarshal([]byte(w.req.SMS.ProviderConfig), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AuthToken != "tw-secret-token" {
+		t.Fatalf("expected stored token for test sms, got %q", cfg.AuthToken)
+	}
 }

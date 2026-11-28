@@ -2,6 +2,8 @@ var profiles = []
 var smsProfiles = []
 var dmiKeyText = ""
 var dmiSavedId = null
+// Id of the saved profile open in the form, so a test email can use its stored password.
+var spSavedId = null
 var dmiSettingsCache = null
 // Type and auth method of the profile being edited, so a change that drops its stored secret can be flagged.
 var spOriginal = null
@@ -413,6 +415,8 @@ function sendTestEmail() {
         if (dmiSavedId) {
             test_email_request.smtp.id = dmiSavedId
         }
+    } else if (spSavedId) {
+        test_email_request.smtp.id = spSavedId
     }
     btnHtml = $("#sendTestModalSubmit").html()
     $("#sendTestModalSubmit").html('<i class="fa fa-spinner fa-spin"></i> Sending')
@@ -468,6 +472,9 @@ function sendTestSMS() {
             provider: provider,
             provider_config: JSON.stringify(providerConfig)
         }
+    }
+    if ($("#sms_id").length && $("#sms_id").val() != "-1") {
+        test_sms_request.sms.id = parseInt($("#sms_id").val(), 10)
     }
     btnHtml = $("#sendTestSMSModalSubmit").html()
     $("#sendTestSMSModalSubmit").html('<i class="fa fa-spinner fa-spin"></i> Sending')
@@ -597,15 +604,17 @@ function edit(idx) {
     resetDMI()
     clearHeaders()
     spOriginal = null
+    spSavedId = null
+    $("#password").val("")
     if (idx != -1) {
         $("#profileModalLabel").text("Edit Sending Profile")
         profile = profiles[idx]
+        spSavedId = profile.id
         $("#name").val(profile.name)
         $("#interface_type").val(profile.interface_type || "SMTP")
         $("#from").val(profile.from_address)
         $("#host").val(profile.host)
         $("#username").val(profile.username)
-        $("#password").val(profile.password)
         $("#ignore_cert_errors").prop("checked", profile.ignore_cert_errors)
         fillDMI(profile, true)
         if (isDMIType(profile.interface_type)) {
@@ -635,9 +644,10 @@ function copy(idx) {
     $("#from").val(profile.from_address)
     $("#host").val(profile.host)
     $("#username").val(profile.username)
-    $("#password").val(profile.password)
+    $("#password").val("")
     $("#ignore_cert_errors").prop("checked", profile.ignore_cert_errors)
     spOriginal = null
+    spSavedId = null
     resetDMI()
     fillDMI(profile, false)
     clearHeaders()
@@ -981,11 +991,11 @@ function editSMSProfile(idx) {
             switch(profile.provider) {
                 case "twilio":
                     $("#twilio_account_sid").val(config.account_sid)
-                    $("#twilio_auth_token").val(config.auth_token)
+                    $("#twilio_auth_token").val("")
                     break;
                 case "nexmo":
                     $("#nexmo_api_key").val(config.api_key)
-                    $("#nexmo_api_secret").val(config.api_secret)
+                    $("#nexmo_api_secret").val("")
                     break;
             }
         } catch (e) {
@@ -1017,11 +1027,11 @@ function copySMSProfile(idx) {
         switch(profile.provider) {
             case "twilio":
                 $("#twilio_account_sid").val(config.account_sid)
-                $("#twilio_auth_token").val(config.auth_token)
+                $("#twilio_auth_token").val("")
                 break;
             case "nexmo":
                 $("#nexmo_api_key").val(config.api_key)
-                $("#nexmo_api_secret").val(config.api_secret)
+                $("#nexmo_api_secret").val("")
                 break;
         }
     } catch (e) {

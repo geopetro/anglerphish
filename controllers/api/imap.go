@@ -25,6 +25,10 @@ func (as *Server) IMAPServerValidate(w http.ResponseWriter, r *http.Request) {
 			JSONResponse(w, models.Response{Success: false, Message: "Invalid request"}, http.StatusBadRequest)
 			return
 		}
+		if err := im.FillStoredPassword(ctx.Get(r, "user_id").(int64)); err != nil {
+			JSONResponse(w, models.Response{Success: false, Message: "Error loading IMAP configuration"}, http.StatusInternalServerError)
+			return
+		}
 		err = imap.Validate(&im)
 		if err != nil {
 			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusOK)

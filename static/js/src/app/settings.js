@@ -86,6 +86,9 @@ $(document).ready(function () {
         server.port = $("#imapport").val();
         server.username = $("#imapusername").val();
         server.password = $("#imappassword").val();
+        if (currentIMAPId != -1) {
+            server.id = currentIMAPId;
+        }
         server.tls = $('#use_tls').prop('checked');
         server.ignore_cert_errors = $('#ignorecerterrors').prop('checked');
 
@@ -268,7 +271,7 @@ $(document).ready(function () {
             $("#imaphost").val(imap.host);
             $("#imapport").val(imap.port);
             $("#imapusername").val(imap.username);
-            $("#imappassword").val(imap.password);
+            $("#imappassword").val("");
             $('#use_tls').prop('checked', imap.tls);
             $('#ignorecerterrors').prop('checked', imap.ignore_cert_errors);
             $("#folder").val(imap.folder || "INBOX");

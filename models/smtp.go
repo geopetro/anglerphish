@@ -3,6 +3,7 @@ package models
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"net/mail"
 	"os"
@@ -56,6 +57,14 @@ type SMTP struct {
 	DMIAllowedDomains string `json:"dmi_allowed_domains" gorm:"column:dmi_allowed_domains"`
 	DMIFolder         string `json:"dmi_folder" gorm:"column:dmi_folder"`
 	DMIFolderName     string `json:"dmi_folder_name" gorm:"column:dmi_folder_name"`
+}
+
+// MarshalJSON leaves the password out. It is accepted on input but never returned.
+func (s SMTP) MarshalJSON() ([]byte, error) {
+	type plain SMTP
+	p := plain(s)
+	p.Password = ""
+	return json.Marshal(p)
 }
 
 // Sending profile types.
@@ -253,15 +262,17 @@ func PutSMTP(s *SMTP) error {
 		return err
 	}
 	stored := &SMTP{}
-	if s.IsDMI() {
-		var prev []SMTP
-		if err := db.Where("id=? AND user_id=?", s.Id, s.UserId).Limit(1).Find(&prev).Error; err != nil {
-			log.Error(err)
-			return err
-		}
-		if len(prev) > 0 {
-			stored = &prev[0]
-		}
+	var prev []SMTP
+	if err := db.Where("id=? AND user_id=?", s.Id, s.UserId).Limit(1).Find(&prev).Error; err != nil {
+		log.Error(err)
+		return err
+	}
+	if len(prev) > 0 && s.IsDMI() {
+		stored = &prev[0]
+	}
+	// The form never receives the password, so an empty one means keep it, unless the username was cleared.
+	if s.Password == "" && s.Username != "" && len(prev) > 0 {
+		s.Password = prev[0].Password
 	}
 	if err := s.prepareDMISecret(stored); err != nil {
 		log.Error(err)
@@ -512,6 +523,22 @@ func dmiCertificateKeyLost(id, uid int64) (bool, error) {
 // ErrDMITestNeedsSavedCertificate is returned when a test email is sent from a
 // certificate profile that has no stored key pair yet.
 var ErrDMITestNeedsSavedCertificate = errors.New("Save the profile and upload its certificate to Entra before sending a test email")
+
+// FillStoredPassword sets an empty password from the user's own saved profile,
+// matched by id, so a test email from the edit form can authenticate.
+func (s *SMTP) FillStoredPassword(uid int64) error {
+	if s.Id == 0 || s.Password != "" || s.Username == "" {
+		return nil
+	}
+	var rows []SMTP
+	if err := db.Where("user_id=? AND id=?", uid, s.Id).Limit(1).Find(&rows).Error; err != nil {
+		return err
+	}
+	if len(rows) > 0 {
+		s.Password = rows[0].Password
+	}
+	return nil
+}
 
 // PrepareDMITest settles the credentials of a DMI profile submitted with a
 // test email. Stored credentials are read only from the user's own profile,

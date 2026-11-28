@@ -1,6 +1,7 @@
 package models
 
 import (
+	"encoding/json"
 	"errors"
 	"net"
 	"time"
@@ -162,6 +163,10 @@ func PostIMAP(im *IMAP, uid int64) error {
 
 // UpdateIMAP updates an existing IMAP configuration in the database.
 func UpdateIMAP(im *IMAP, uid int64) error {
+	if err := im.FillStoredPassword(uid); err != nil {
+		log.Error(err)
+		return err
+	}
 	err := im.Validate()
 	if err != nil {
 		log.Error(err)
@@ -188,6 +193,16 @@ func UpdateIMAP(im *IMAP, uid int64) error {
 	im.UserId = uid
 	im.ModifiedDate = time.Now().UTC()
 
+	// A map update skips the BeforeSave hook, so encrypt here.
+	password := im.Password
+	if password != "" {
+		if enc, err := encryptField(password); err == nil {
+			password = enc
+		} else {
+			log.Warnf("Failed to encrypt IMAP password: %v", err)
+		}
+	}
+
 	// First update specific fields to ensure proper type conversion
 	updateMap := map[string]interface{}{
 		"name":                           im.Name,
@@ -195,7 +210,7 @@ func UpdateIMAP(im *IMAP, uid int64) error {
 		"host":                           im.Host,
 		"port":                           im.Port,
 		"username":                       im.Username,
-		"password":                       im.Password,
+		"password":                       password,
 		"tls":                            im.TLS,
 		"ignore_cert_errors":             im.IgnoreCertErrors,
 		"folder":                         im.Folder,
@@ -227,6 +242,30 @@ func UpdateIMAP(im *IMAP, uid int64) error {
 	}
 
 	log.Infof("IMAP configuration %d updated successfully. Enabled: %v", im.Id, updatedIm.Enabled)
+	return nil
+}
+
+// MarshalJSON leaves the password out. It is accepted on input but never returned.
+func (im IMAP) MarshalJSON() ([]byte, error) {
+	type plain IMAP
+	p := plain(im)
+	p.Password = ""
+	return json.Marshal(p)
+}
+
+// FillStoredPassword sets an empty password from the user's own saved
+// configuration, matched by id, since the form never receives it.
+func (im *IMAP) FillStoredPassword(uid int64) error {
+	if im.Id == 0 || im.Password != "" {
+		return nil
+	}
+	var rows []IMAP
+	if err := db.Where("id=? AND user_id=?", im.Id, uid).Limit(1).Find(&rows).Error; err != nil {
+		return err
+	}
+	if len(rows) > 0 {
+		im.Password = rows[0].Password
+	}
 	return nil
 }
 

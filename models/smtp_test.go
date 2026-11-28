@@ -1,7 +1,9 @@
 package models
 
 import (
+	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/jinzhu/gorm"
 
@@ -114,4 +116,19 @@ func (s *ModelsSuite) TestDefaultDeniedDial(ch *check.C) {
 	ch.Assert(err, check.Equals, nil)
 	_, err = d.Dial()
 	ch.Assert(err, check.ErrorMatches, ".*upstream connection denied.*")
+}
+
+func (s *ModelsSuite) TestSMTPJSONOmitsPassword(c *check.C) {
+	smtp := SMTP{Name: "p", Host: "1.1.1.1:25", FromAddress: "foo@example.com", Username: "u", Password: "pw-value-123"}
+	for _, v := range []interface{}{smtp, &smtp, Campaign{SMTP: smtp}} {
+		b, err := json.Marshal(v)
+		c.Assert(err, check.IsNil)
+		c.Assert(strings.Contains(string(b), "pw-value-123"), check.Equals, false)
+	}
+}
+
+func (s *ModelsSuite) TestSMTPJSONAcceptsPassword(c *check.C) {
+	smtp := SMTP{}
+	c.Assert(json.Unmarshal([]byte(`{"password":"typed"}`), &smtp), check.IsNil)
+	c.Assert(smtp.Password, check.Equals, "typed")
 }

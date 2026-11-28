@@ -157,6 +157,57 @@ func DeleteSMS(id int64, uid int64) error {
 	return err
 }
 
+// smsSecretKeys are the provider config fields never returned by the API.
+var smsSecretKeys = []string{"auth_token", "api_secret"}
+
+// MarshalJSON leaves the provider secrets out of provider_config. They are accepted on input but never returned.
+func (s SMS) MarshalJSON() ([]byte, error) {
+	type plain SMS
+	p := plain(s)
+	cfg := map[string]interface{}{}
+	if err := json.Unmarshal([]byte(p.ProviderConfig), &cfg); err == nil {
+		for _, k := range smsSecretKeys {
+			delete(cfg, k)
+		}
+		b, _ := json.Marshal(cfg)
+		p.ProviderConfig = string(b)
+	} else {
+		p.ProviderConfig = ""
+	}
+	return json.Marshal(p)
+}
+
+// FillStoredSecrets sets empty provider secrets from the user's own saved
+// profile, matched by id and provider, since the form never receives them.
+func (s *SMS) FillStoredSecrets(uid int64) error {
+	if s.Id == 0 {
+		return nil
+	}
+	var rows []SMS
+	if err := db.Where("id=? AND user_id=?", s.Id, uid).Limit(1).Find(&rows).Error; err != nil {
+		return err
+	}
+	if len(rows) == 0 || rows[0].Provider != s.Provider {
+		return nil
+	}
+	cfg := map[string]interface{}{}
+	stored := map[string]interface{}{}
+	if json.Unmarshal([]byte(s.ProviderConfig), &cfg) != nil || json.Unmarshal([]byte(rows[0].ProviderConfig), &stored) != nil {
+		return nil
+	}
+	for _, k := range smsSecretKeys {
+		if v, _ := cfg[k].(string); v == "" && stored[k] != nil {
+			cfg[k] = stored[k]
+		}
+	}
+	b, err := json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	s.ProviderConfig = string(b)
+	return nil
+}
+
 // BeforeSave is a GORM hook that encrypts the provider config before saving to the database
 func (s *SMS) BeforeSave() error {
 	if s.ProviderConfig != "" {

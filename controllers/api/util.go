@@ -89,6 +89,10 @@ func (as *Server) SendTestEmail(w http.ResponseWriter, r *http.Request) {
 			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusBadRequest)
 			return
 		}
+	} else if err := s.SMTP.FillStoredPassword(s.UserId); err != nil {
+		log.Error(err)
+		JSONResponse(w, models.Response{Success: false, Message: "Error loading sending profile"}, http.StatusInternalServerError)
+		return
 	} else if err := s.SMTP.Validate(); err != nil {
 		// Otherwise get the SMTP requested by name
 		smtp, lookupErr := models.GetSMTPByName(s.SMTP.Name, s.UserId)
@@ -191,6 +195,11 @@ func (as *Server) SendTestSMS(w http.ResponseWriter, r *http.Request) {
 			storeRequest = true
 		}
 
+		if err := s.SMS.FillStoredSecrets(s.UserId); err != nil {
+			log.Error(err)
+			JSONResponse(w, models.Response{Success: false, Message: "Error loading SMS profile"}, http.StatusInternalServerError)
+			return
+		}
 		// If a complete SMS profile is provided use it
 		if err := s.SMS.Validate(); err != nil {
 			// Otherwise get the SMS profile requested by name
