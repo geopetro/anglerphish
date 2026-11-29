@@ -10,7 +10,7 @@ RUN gulp
 
 
 # Build Golang binary
-FROM golang:1.24 AS build-golang
+FROM golang:1.26 AS build-golang
 
 WORKDIR /go/src/github.com/gophish/gophish
 COPY . .

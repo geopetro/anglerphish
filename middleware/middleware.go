@@ -34,6 +34,16 @@ func CSRFExceptions(handler http.Handler) http.HandlerFunc {
 	}
 }
 
+// CSRFScheme marks non-HTTPS requests as plaintext, since gorilla/csrf otherwise assumes HTTPS.
+func CSRFScheme(handler http.Handler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS == nil && r.URL.Scheme != "https" {
+			r = csrf.PlaintextHTTPRequest(r)
+		}
+		handler.ServeHTTP(w, r)
+	}
+}
+
 // Use allows us to stack middleware to process the request
 // Example taken from https://github.com/gorilla/mux/pull/36#issuecomment-25849172
 func Use(handler http.HandlerFunc, mid ...func(http.Handler) http.HandlerFunc) http.HandlerFunc {

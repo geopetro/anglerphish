@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"crypto/tls"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"github.com/gophish/gophish/config"
 	ctx "github.com/gophish/gophish/context"
 	"github.com/gophish/gophish/models"
+	"github.com/gorilla/csrf"
 	"github.com/gorilla/sessions"
 )
 
@@ -208,6 +210,45 @@ func TestApplySecurityHeaders(t *testing.T) {
 		got := response.Header().Get(header)
 		if got != value {
 			t.Fatalf("incorrect security header received for %s: expected %s got %s", header, value, got)
+		}
+	}
+}
+
+func csrfFailure(r *http.Request) error {
+	var reason error
+	protect := csrf.Protect([]byte("01234567890123456789012345678901"),
+		csrf.ErrorHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			reason = csrf.FailureReason(r)
+			w.WriteHeader(http.StatusForbidden)
+		})))
+	Use(protect(successHandler).ServeHTTP, CSRFScheme).ServeHTTP(httptest.NewRecorder(), r)
+	return reason
+}
+
+func TestCSRFSchemeOrigin(t *testing.T) {
+	tests := []struct {
+		name   string
+		origin string
+		scheme string
+		tls    bool
+		want   error
+	}{
+		{"plain http same origin", "http://admin.local", "", false, csrf.ErrNoToken},
+		{"plain http other origin", "http://evil.local", "", false, csrf.ErrBadOrigin},
+		{"proxy https same origin", "https://admin.local", "https", false, csrf.ErrNoToken},
+		{"proxy https with http origin", "http://admin.local", "https", false, csrf.ErrBadOrigin},
+		{"tls with http origin", "http://admin.local", "", true, csrf.ErrBadOrigin},
+		{"tls same origin", "https://admin.local", "", true, csrf.ErrNoToken},
+	}
+	for _, tc := range tests {
+		r := httptest.NewRequest(http.MethodPost, "http://admin.local/login", nil)
+		r.Header.Set("Origin", tc.origin)
+		r.URL.Scheme = tc.scheme
+		if tc.tls {
+			r.TLS = &tls.ConnectionState{}
+		}
+		if got := csrfFailure(r); got != tc.want {
+			t.Errorf("%s: expected %v, got %v", tc.name, tc.want, got)
 		}
 	}
 }

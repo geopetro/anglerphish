@@ -36,9 +36,15 @@ All notable changes to Anglerphish are documented here.
 - **Tracked requests** - Only admins can view, export or clear tracked requests.
 - **Shared landing page in campaign sets** - A campaign set created through the API with a shared landing page or sending profile given once for the whole set now applies it to every campaign. Before, it was ignored and the set failed with "No landing page specified". A shared page or profile given only by a name that several items share is now refused instead of ignored.
 
+### Security
+- **Go 1.26** - Builds and the Docker image now use Go 1.26.11, which fixes vulnerabilities in the Go standard library (HTTP/1 and HTTP/2 servers, TLS, HTML templates and URL parsing).
+- **Dependency updates** - `golang.org/x/net` (HTML parsing used by Import Site, and HTTP/2), `gorilla/csrf`, `logrus`, `twilio-go`, `golang.org/x/crypto` and `golang.org/x/oauth2` are updated to fixed versions. `golang-jwt/jwt` v3, which has no fix, is no longer used.
+- **Stricter CSRF origin check** - Admin form submissions must now come from the same scheme and host as the admin server, or from a host listed in `trusted_origins`. Plain HTTP and HTTPS behind a reverse proxy that sends `X-Forwarded-Proto` both keep working.
+
 ### Notes
 - **Back up before upgrading** - On upgrade, everything moves into a team named **Default** and every non-admin user becomes an Operator in it. The default team can be renamed, and it stays the default whatever its name. Once teams are in use the upgrade cannot be undone, so back up the database first.
 - **Existing data** - Names that were duplicated across different users are kept. Items that no existing user owned stay hidden. Global variables and non-campaign stats are merged into the Default team. When both users had the same variable, the value of the admin with the lowest id wins, then the lowest user id, and each dropped value is written to the log.
+- **Reverse proxy and Go version** - If the admin panel is behind a reverse proxy, it must pass the original `Host` (or `X-Forwarded-Host`) and send `X-Forwarded-Proto: https` when it terminates TLS, otherwise admin logins fail with "origin invalid". Add any other hostname used to open the admin panel to `trusted_origins`. Building from source needs Go 1.21 or newer, which downloads Go 1.26.11 automatically. Docker images and release binaries need no Go install.
 - **MFA on generic campaigns** - A generic MFA code sent before the upgrade cannot be verified after it, and each existing generic link starts with a fresh budget of 50.
 
 ---
