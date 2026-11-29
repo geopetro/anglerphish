@@ -476,32 +476,61 @@ p {
     opacity: .7;
 }
 
-.eo-legend {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px 20px;
-    margin: 14px 0 20px;
-    padding-top: 14px;
-    border-top: 1px solid rgba(127, 127, 127, .25);
-    font-size: 12px;
+.eo-group-label {
+    margin: 14px 0 4px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: .08em;
+    text-transform: uppercase;
 }
 
-.eo-legend > span {
+.eo-group .stat-grid {
+    margin-bottom: 4px;
+}
+
+.eo-cap {
+    display: block;
+    font-size: 12px;
+    opacity: .6;
+}
+
+.eo-generic {
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 28px;
+    margin: 16px 0 20px;
+    padding: 12px 16px;
+    border: 1px solid rgba(127, 127, 127, 0.25);
+    border-radius: 8px;
+}
+
+.eo-generic .eo-group-label {
+    margin: 0 4px 0 0;
+    font-size: 15px;
+    letter-spacing: normal;
+    text-transform: none;
+    color: inherit;
+}
+
+.eo-generic-stat {
     display: inline-flex;
     align-items: center;
-    gap: 3px;
+    gap: 6px;
+    padding: 4px 12px;
+    border-radius: 14px;
+    background: rgba(127, 127, 127, .08);
+    font-size: 14px;
+    white-space: nowrap;
 }
 
-.eo-dot {
-    display: inline-block;
-    width: 9px;
-    height: 9px;
-    border-radius: 50%;
+.eo-generic-stat b {
+    font-size: 17px;
 }
 
-.eo-dot:last-of-type {
-    margin-right: 3px;
+.eo-generic-stat span {
+    opacity: .85;
 }
+
 
 @media (max-width: 600px) {
     .eo-row {
@@ -581,7 +610,8 @@ p {
     stroke: none !important;
 }
 
-.stat-frac {
+.stat-frac,
+.stat-cap {
     font-size: 12px;
     color: #95a5a6;
 }

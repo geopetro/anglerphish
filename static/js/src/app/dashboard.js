@@ -134,7 +134,6 @@ function deleteCampaign(idx) {
    (large) and percentage (small) stacked in the centre. The stat name lives in
    the card header, so the chart itself has no title. */
 function renderPieChart(chartopts) {
-    var count = chartopts['data'][0].count;
     var pct = Math.round(chartopts['data'][0].y) + '%';
     var color = chartopts['colors'][0];
 
@@ -143,16 +142,10 @@ function renderPieChart(chartopts) {
             pie = chart.series[0],
             cx = chart.plotLeft + pie.center[0],
             cy = chart.plotTop + pie.center[1];
-        chart.kpiCount = rend.text(count, cx, cy).attr({
+        chart.kpiPct = rend.text(pct, cx, cy + 7).attr({
             'text-anchor': 'middle',
             'font-size': '20px',
             'font-weight': 'bold',
-            'fill': color,
-            'font-family': 'Helvetica,Arial,sans-serif'
-        }).add();
-        chart.kpiPct = rend.text(pct, cx, cy + 16).attr({
-            'text-anchor': 'middle',
-            'font-size': '12px',
             'fill': color,
             'font-family': 'Helvetica,Arial,sans-serif'
         }).add();
@@ -167,7 +160,6 @@ function renderPieChart(chartopts) {
             events: {
                 load: function () { drawCenter(this); },
                 render: function () {
-                    if (this.kpiCount) { this.kpiCount.attr({ text: count }); }
                     if (this.kpiPct) { this.kpiPct.attr({ text: pct }); }
                 }
             }
@@ -192,105 +184,98 @@ function renderPieChart(chartopts) {
     })
 }
 
-// Stages in legend order (Delivery, Engagement, Interaction, High risk, Reporting)
-const dashboardStatOrder = [
-    "sent", "sms_sent", "opened", "opened_attachment", "clicked",
-    "replied", "submitted_data", "macro_executed", "email_reported"
+var dashboardGroups = [
+    { name: "Delivery", color: "#1abc9c", keys: ["sent", "sms_sent"] },
+    { name: "Main path", color: "#f0ad4e", keys: ["opened", "clicked", "submitted_data"] },
+    { name: "Other risky actions", color: "#E67E22", keys: ["opened_attachment", "macro_executed", "replied"] },
+    { name: "Reporting", color: "#45d6ef", keys: ["email_reported"] }
 ];
 
-// computeDashboardStats aggregates the per-campaign stats into the dashboard's
-// cross-campaign totals, returning one entry per stage with its count, the
-// percentage it represents, and its colour. This is the single source of truth
-// for BOTH the donut view and the funnel view, so the two can never disagree.
+// computeDashboardStats aggregates email and SMS campaigns into the stage
+// results shared by the donut and bar views. Generic campaigns are only
+// summarised separately because their counts are per link, not per person.
 function computeDashboardStats(campaigns) {
-    const statusesToInclude = Object.keys(statsMapping);
+    const emailOnlyStats = ["opened", "opened_attachment", "macro_executed", "replied", "email_reported"];
 
-    const emailOnlyStats = ["sent", "opened", "opened_attachment", "macro_executed", "replied", "email_reported"];
-    const smsOnlyStats = ["sms_sent"];
-    const globalStats = ["clicked", "submitted_data"];
+    let t = { emailRecipients: 0, smsRecipients: 0, emailSent: 0, smsSent: 0, clicked: 0, submitted: 0 };
+    let c = {};
+    emailOnlyStats.forEach(k => c[k] = 0);
+    let generic = { links: 0, clicks: 0, submissions: 0, campaigns: 0 };
 
-    let totals = {
-        all: 0,
-        email: 0,
-        sms: 0,
-        generic: 0
-    };
-
-    let stats_series_data = {};
-    statusesToInclude.forEach(key => stats_series_data[key] = 0);
-
-    // Aggregate stats across all campaigns
     campaigns.forEach(campaign => {
-        const isSMS = campaign.type === "sms";
-        const isGeneric = campaign.type === "generic";
         const stats = campaign.stats || {};
-        const total = stats.total || 0;
-
-        if (isSMS) {
-            totals.sms += total;
-        } else if (isGeneric) {
-            totals.generic += total;
-        } else {
-            totals.email += total;
-        }
-        totals.all += total;
-
-        for (let status in stats) {
-            let adjustedStatus = status.toLowerCase();
-
-            if (isSMS && adjustedStatus === "sent") {
-                adjustedStatus = "sms_sent";
-            }
-
-            // Don't count SMS stats toward email-only types
-            if (isSMS && emailOnlyStats.includes(adjustedStatus)) continue;
-            // Don't count generic campaign stats toward email-only or sms-only types
-            if (isGeneric && (emailOnlyStats.includes(adjustedStatus) || smsOnlyStats.includes(adjustedStatus))) continue;
-            if (!statusesToInclude.includes(adjustedStatus)) continue;
-
-            stats_series_data[adjustedStatus] += stats[status];
-        }
-    });
-
-    // Build an ordered list of stage results. The percent math below is
-    // identical to the original per-donut calculation, so the numbers shown are
-    // unchanged.
-    let items = [];
-    dashboardStatOrder.forEach(function (statusKey) {
-        if (!(statusKey in stats_series_data)) return;
-        const count = stats_series_data[statusKey];
-        const label = statsMapping[statusKey];
-
-        let denominator = 0;
-        if (globalStats.includes(statusKey)) {
-            denominator = totals.all;
-        } else if (emailOnlyStats.includes(statusKey)) {
-            denominator = totals.email;
-        } else if (smsOnlyStats.includes(statusKey)) {
-            denominator = totals.sms;
-        } else {
+        if (campaign.type === "generic") {
+            generic.campaigns++;
+            generic.links += stats.total || 0;
+            generic.clicks += stats.clicked || 0;
+            generic.submissions += stats.submitted_data || 0;
             return;
         }
-
-        // Real denominator for the "x of N" display; the percent uses a guarded
-        // denominator so a type with no campaigns shows 0% instead of dividing
-        // by zero.
-        var realDen = denominator;
-        if (denominator === 0) {
-            denominator = 1; // Use 1 to avoid division by zero, count is already 0
+        t.clicked += stats.clicked || 0;
+        t.submitted += stats.submitted_data || 0;
+        if (campaign.type === "sms") {
+            t.smsRecipients += stats.total || 0;
+            t.smsSent += stats.sent || 0;
+            return;
         }
+        t.emailRecipients += stats.total || 0;
+        t.emailSent += stats.sent || 0;
+        emailOnlyStats.forEach(k => c[k] += stats[k] || 0);
+    });
 
-        items.push({
-            key: statusKey,
-            label: label,
-            count: count,
-            den: realDen,
-            percent: (count / denominator) * 100,
-            color: (statuses[label] && statuses[label].color) || "#888"
+    const msgSent = t.emailSent + t.smsSent;
+    const defs = {
+        sent: { count: t.emailSent, den: t.emailRecipients, cap: "of email recipients" },
+        sms_sent: { count: t.smsSent, den: t.smsRecipients, cap: "of SMS recipients" },
+        clicked: { count: t.clicked, den: msgSent, cap: "of messages sent" },
+        submitted_data: { count: t.submitted, den: msgSent, cap: "of messages sent" }
+    };
+    emailOnlyStats.forEach(k => defs[k] = { count: c[k], den: t.emailSent, cap: "of emails sent" });
+
+    let items = [];
+    dashboardGroups.forEach(function (group) {
+        group.keys.forEach(function (key) {
+            const d = defs[key];
+            const label = statsMapping[key];
+            const item = {
+                key: key,
+                label: label,
+                group: group.name,
+                count: d.count,
+                den: d.den,
+                cap: d.cap,
+                percent: d.den > 0 ? (d.count / d.den) * 100 : 0,
+                color: (statuses[label] && statuses[label].color) || "#888"
+            };
+            if (key === "submitted_data") {
+                const p = t.clicked > 0 ? Math.round((t.submitted / t.clicked) * 100) : 0;
+                item.cap = p + "% of those who clicked";
+            }
+            items.push(item);
         });
     });
 
-    return { totals: totals, items: items };
+    return { items: items, generic: generic };
+}
+
+function renderGenericLine(generic) {
+    var $g = $("#eo_generic");
+    if (generic.campaigns <= 0) {
+        $g.hide().empty();
+        return;
+    }
+    var stat = function (n, one, many, icon, color) {
+        return $("<span class='eo-generic-stat'>").css("color", color)
+            .append($("<i class='fa'>").addClass(icon))
+            .append($("<b>").text(n))
+            .append($("<span>").text(n === 1 ? one : many))
+    }
+    $g.empty()
+        .append($("<span class='eo-group-label'>").text("Generic campaigns").attr("title", "Counted per link, not per person"))
+        .append(stat(generic.links, "link", "links", "fa-link", "#16a085"))
+        .append(stat(generic.clicks, "click", "clicks", "fa-mouse-pointer", statuses["Clicked Link"].color))
+        .append(stat(generic.submissions, "submission", "submissions", "fa-exclamation-circle", statuses["Submitted Data"].color))
+        .css("display", "flex");
 }
 
 // Tracks rendered stats charts by container id so a re-render (e.g. toggling
@@ -307,8 +292,8 @@ function destroyStatsChart(elemId) {
 
 function generateStatsPieCharts(campaigns) {
     const result = computeDashboardStats(campaigns);
-    // Only render if there's at least one campaign of any type
-    if (result.totals.all <= 0) {
+    renderGenericLine(result.generic);
+    if (!campaigns.length) {
         return;
     }
     result.items.forEach(function (item) {
@@ -318,6 +303,7 @@ function generateStatsPieCharts(campaigns) {
             { name: '', y: 100 - item.percent }
         ];
         $("#" + item.key + "_frac").text(item.count + " of " + item.den);
+        $("#" + item.key + "_cap").text(item.cap);
         try {
             destroyStatsChart(elemId);
             dashboardStatsCharts[elemId] = renderPieChart({
@@ -345,10 +331,17 @@ var dashboardStatIcons = {
 function generateFunnelChart(campaigns) {
     const result = computeDashboardStats(campaigns);
     var $rows = $("#funnel_chart").empty();
-    if (result.totals.all <= 0) {
+    renderGenericLine(result.generic);
+    if (!campaigns.length) {
         return;
     }
+    var lastGroup = null;
     result.items.forEach(function (i) {
+        if (i.group !== lastGroup) {
+            lastGroup = i.group;
+            var g = dashboardGroups.filter(function (x) { return x.name === i.group; })[0];
+            $("<div class='eo-group-label'>").css("color", g.color).text(g.name).appendTo($rows);
+        }
         $("<div class='eo-row'>")
             .append($("<span class='eo-label'>")
                 .append($("<i class='fa' aria-hidden='true'>").addClass(dashboardStatIcons[i.key]).css("color", i.color))
@@ -357,7 +350,8 @@ function generateFunnelChart(campaigns) {
                 .append($("<span class='eo-bar'>").css({ width: Math.min(i.percent, 100) + "%", background: i.color })))
             .append($("<span class='eo-val'>")
                 .append($("<strong>").text(i.count))
-                .append($("<span class='eo-pct'>").text("/" + i.den + " (" + Math.round(i.percent) + "%)")))
+                .append($("<span class='eo-pct'>").text("/" + i.den + " (" + Math.round(i.percent) + "%)"))
+                .append($("<span class='eo-cap'>").text(i.cap)))
             .appendTo($rows);
     });
 }

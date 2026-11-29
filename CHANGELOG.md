@@ -4,48 +4,48 @@ All notable changes to Anglerphish are documented here.
 
 ---
 
-## [Unreleased]
+## [1.7.0] - 2026-11-30
 
 ### Added
-- **Teams** - Every template, SMS template, landing page, sending profile, SMS profile, group, URL template, QR code, IMAP configuration, campaign, campaign set, draft, report, global variable and non-campaign stat belongs to a team. Members of a team share these items, and teams cannot see each other's.
-  - **Switching teams** - Users who can see more than one team get a switcher next to the logo, labelled workspace. API calls pick the team with the `X-Team-Id` header, otherwise the team of the browser session, otherwise the user's first team. A team the user cannot access returns 403. A user who is in no team sees a page saying so.
+- **Teams** - Templates, pages, profiles, groups, campaigns and every other item belong to a team. Members of a team share these items, and teams cannot see each other's.
+  - **Switching teams** - Users who can see more than one team get a workspace switcher next to the logo. API calls pick the team with the `X-Team-Id` header.
   - **Roles** - Admins see everything in every team and need no membership. In each team a user is an Operator or a Builder.
   - **User Management** - A new **Teams** tab creates, renames and deletes teams and manages members with their roles. The user window assigns teams and roles, and new users start in the default team as an Operator. The default team can be renamed but not deleted, and a team that still has items cannot be deleted.
-  - **Unique names** - New and renamed templates, SMS templates, landing pages, sending profiles, SMS profiles, groups and URL templates must have a name that is unique within the team. Duplicates return 409.
+  - **Unique names** - Names must be unique within a team, and duplicates return 409.
   - **Who created it** - Campaigns record **Created by** and **Launched by** (launching a draft records who launched it), shown on the campaign results page. When two items in a picker share a name, each shows who created it.
   - **Deleting people** - Deleting a user keeps everything they created, and removing a member from a team keeps their items in the team.
   - **Per-team settings** - Global variables and non-campaign stats are now kept per team.
   - **API** - New `/api/teams/` endpoints, team lists on `/api/users/`, `created_by` and `launched_by` on campaigns and `created_by` on items. See the API documentation.
-- **Builder role** - A Builder prepares campaigns and saves drafts but cannot send anything. Creating, deleting, completing or resending campaigns, creating, deleting or completing campaign sets, launching drafts, test emails, test SMS, Direct Injection test sends and unlocking a locked group are refused with 403. Locking a group is allowed. Builders can view sending and SMS profiles and pick them in drafts, and the interface hides what a Builder cannot do.
+- **Builder role** - A Builder prepares campaigns and drafts but cannot send, launch, resend or test-send anything. Builders can view sending and SMS profiles and pick them in drafts, and the interface hides what a Builder cannot do.
 - **MFA on generic campaigns** - On generic campaigns whose landing page has MFA enabled, every visitor can enter their own number and gets up to 3 codes per number. All codes sent through one link count against **Max MFA codes per link**, set in the New Campaign window (default 50, up to 10000), and the generic links table shows **MFA codes sent**.
 - **Running campaign warning** - Editing a landing page, email template, SMS template, sending profile or SMS profile that a running campaign in the same team uses now shows "Used by N running campaign(s)" and warns that changes apply to them immediately.
 
 ### Changed
 - **Items picked by id** - Campaigns, campaign sets, draft launches, test emails and test SMS now pick templates, pages, sending profiles and groups by id, so two items with the same name can no longer be mixed up. API scripts can still send a name: it is used when exactly one of the team's items has it, and refused when several do, instead of silently taking the first match.
-- **Sending profiles are operator only** - Only Operators and admins can create, edit or delete sending profiles and SMS profiles, or regenerate Direct Injection certificates. Builders get a read-only View button.
+- **Sending profiles are operator only** - Only Operators and admins can create, edit or delete sending profiles and SMS profiles, or regenerate Direct Injection certificates.
+- **Dashboard engagement overview** - Stages are grouped as Delivery, Main path, Other risky actions and Reporting in both views. Rates are now based on messages actually sent, and Submitted Data also shows the share of those who clicked. Generic campaigns are counted on their own line instead of in the stages.
 
 ### Fixed
 - **Stored secrets stay on the server** - The API no longer returns SMTP, IMAP and SMS passwords or tokens. Their fields show empty in the forms, and leaving them empty keeps the stored value.
 - **Launching with the mailer disabled** - Launching a campaign or campaign set on a server started with `--disable-mailer` no longer fails. The campaign is queued for the mailer instance, and test sends explain that sending is disabled on this server.
-- **SSO usernames ignore case** - An SSO login for `Jane.Doe@example.com` now finds the user `jane.doe`. An exact match still wins, and when several users differ only by case the login is refused. The **Username mapping** tooltip now explains that the part before the @ drops the domain.
-- **Clean shutdown** - Stopping the server with CTRL+C no longer logs `http: Server closed` as a fatal error and exits with status 1 before the other services have stopped.
+- **SSO usernames ignore case** - An SSO login for `Jane.Doe@example.com` now finds the user `jane.doe`. If several users differ only by case, the login is refused.
+- **Clean shutdown** - CTRL+C no longer ends with a fatal `http: Server closed` error.
 - **Copying a campaign keeps its groups** - Copy now fills in the groups the campaign was created with. Campaigns created before this release have no stored groups, so their copies still start without groups.
-- **Draft references** - A draft campaign set saved through the API with a template, page, profile or group given only by name now stores that item when the name is unique, and is refused when it is not or when the item belongs to another user. Before, such references were silently dropped at launch.
-- **Draft ownership** - Editing or deleting a draft campaign set now checks that it belongs to you. Before, another user could overwrite or delete its campaigns by id.
-- **Editing drafts** - Saving or deleting a draft campaign set now also removes its old group links, which could otherwise collide with a later save or show groups that were removed.
-- **Landing page MFA codes** - A recipient link can no longer be used to send SMS to any number. A phone typed into the form is only used when the recipient has no stored phone and the page has a phone field, the first number used for a recipient stays locked to them, and each recipient gets at most 3 codes. After that, or when a send fails, the verification page still accepts the last code delivered. Every code sent shows on the timeline with its number. Saving a page with MFA now requires the SMS message to contain `{{.Code}}` and fit in 160 characters.
+- **Draft campaign sets** - Items given by name through the API are now stored when the name is unique, instead of being dropped at launch. Editing or deleting a draft now checks that it is yours, and groups removed from a draft stay removed.
+- **Landing page MFA codes** - A recipient link can no longer be used to send SMS to any number. The first number used for a recipient stays locked to them, and each recipient gets at most 3 codes. Pages with MFA must have `{{.Code}}` in the SMS message.
 - **Tracked requests** - Only admins can view, export or clear tracked requests.
-- **Shared landing page in campaign sets** - A campaign set created through the API with a shared landing page or sending profile given once for the whole set now applies it to every campaign. Before, it was ignored and the set failed with "No landing page specified". A shared page or profile given only by a name that several items share is now refused instead of ignored.
+- **Shared landing page in campaign sets** - A campaign set created through the API with a shared landing page or sending profile given once for the whole set now applies it to every campaign. Before, it was ignored and the set failed with "No landing page specified".
 
 ### Security
-- **Go 1.26** - Builds and the Docker image now use Go 1.26.11, which fixes vulnerabilities in the Go standard library (HTTP/1 and HTTP/2 servers, TLS, HTML templates and URL parsing).
-- **Dependency updates** - `golang.org/x/net` (HTML parsing used by Import Site, and HTTP/2), `gorilla/csrf`, `logrus`, `twilio-go`, `golang.org/x/crypto` and `golang.org/x/oauth2` are updated to fixed versions. `golang-jwt/jwt` v3, which has no fix, is no longer used.
-- **Stricter CSRF origin check** - Admin form submissions must now come from the same scheme and host as the admin server, or from a host listed in `trusted_origins`. Plain HTTP and HTTPS behind a reverse proxy that sends `X-Forwarded-Proto` both keep working.
+- **Go 1.26 and dependency updates** - Builds and the Docker image use Go 1.26.11, and `golang.org/x/net`, `gorilla/csrf` and other dependencies are updated. This fixes known vulnerabilities in HTTP handling, TLS, HTML parsing and CSRF protection.
+- **Stricter CSRF origin check** - Admin panel forms sent from another site are now refused. See **Admin panel behind a reverse proxy** under Notes.
 
 ### Notes
-- **Back up before upgrading** - On upgrade, everything moves into a team named **Default** and every non-admin user becomes an Operator in it. The default team can be renamed, and it stays the default whatever its name. Once teams are in use the upgrade cannot be undone, so back up the database first.
-- **Existing data** - Names that were duplicated across different users are kept. Items that no existing user owned stay hidden. Global variables and non-campaign stats are merged into the Default team. When both users had the same variable, the value of the admin with the lowest id wins, then the lowest user id, and each dropped value is written to the log.
-- **Reverse proxy and Go version** - If the admin panel is behind a reverse proxy, it must pass the original `Host` (or `X-Forwarded-Host`) and send `X-Forwarded-Proto: https` when it terminates TLS, otherwise admin logins fail with "origin invalid". Add any other hostname used to open the admin panel to `trusted_origins`. Building from source needs Go 1.21 or newer, which downloads Go 1.26.11 automatically. Docker images and release binaries need no Go install.
+- **Back up before upgrading** - Everything moves into a team named **Default** and every non-admin user becomes an Operator in it. Global variables and stats change to per-team storage, so going back to an earlier version needs the backup.
+- **Existing data** - Names that were duplicated across different users are kept. Items that no existing user owned stay hidden. Global variables and non-campaign stats are merged into the Default team. When two users had the same variable, the admin's value is kept and dropped values are logged.
+- **Admin panel behind a reverse proxy** - Pass the original `Host` and send `X-Forwarded-Proto: https` if the proxy terminates TLS, or admin logins fail with "origin invalid". Add any other hostname used for the admin panel to `trusted_origins`. The phishing server is not affected.
+- **Building from source** - Needs Go 1.26 or newer.
+- **MySQL 8** - With the default strict SQL mode, Anglerphish fails at startup on `last_login`. Set `sql_mode` to `STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION` (without `NO_ZERO_DATE` and `NO_ZERO_IN_DATE`). This is not new in this release.
 - **MFA on generic campaigns** - A generic MFA code sent before the upgrade cannot be verified after it, and each existing generic link starts with a fresh budget of 50.
 
 ---

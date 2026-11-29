@@ -44,14 +44,9 @@
 
 | Feature | Description | Relevant Context / Use Case |
 | :--- | :--- | :--- |
-| **People Page** | Lists every person targeted across your campaigns, matched by **lowercased email** (or **phone** for SMS targets), with per-person counts for campaigns sent, opened, clicked, attachment opened, macro executed, submitted data, replied and reported. Only campaigns actually sent to the person count. | Shows how individuals behave across repeated assessments, not just per campaign. |
-| **Phish-Prone %** | Campaigns where the person **clicked, submitted data, opened an attachment, ran a macro, or replied**, divided by campaigns sent to them. **Opening an email alone is not a failure.** | Measures risky behaviour per person, without counting harmless opens. |
-| **Report Rate %** | Campaigns where the person **reported** the phishing email, divided by campaigns sent to them. | Tracks how often people flag simulated phishing. |
-| **People Overview & Risk** | Summary cards show **total people**, **overall phish-prone %** (failed campaigns ÷ campaigns sent, across everyone shown), **high-risk people** and **reports made**. Each person shows their current **groups** and a **risk level**: **High** at 40%+ phish-prone, **Medium** above 0%, **Low** at 0%. | Spot the people who need follow-up training at a glance. |
-| **People Filters** | Filter by **launch date range** (from/to, inclusive), **campaign set**, and **group** (people currently in that group), and search by name, email, position or group. | Narrow the view to a period, a campaign set or a team. |
-| **Per-Person Timeline** | Clicking a row shows that person's **per-campaign timeline** of events. | Reviews an individual's history in detail. |
-| **People CSV Export** | Exports all rows for the current filters to **CSV**, including each person's counts, rates, groups and last failure. | Hand clients a per-person breakdown they can open in any spreadsheet. |
-| **People API** | `GET /api/people/` and `GET /api/people/timeline?key=` accept the same filters (`from`, `to` as `YYYY-MM-DD`, `campaign_set_id`, `group_id`). | Integrate per-person stats into other tooling. |
+| **People Page** | Every person targeted across your campaigns, with what they did (opened, clicked, submitted, reported and more), a **phish-prone %**, a **report rate** and a **risk level**. Click a person to see their timeline. | See how individuals behave across repeated assessments, not just per campaign. |
+| **Filters and Export** | Narrow by date range, campaign set or group, search by name or email, and export the result to **CSV**. | Hand clients a per-person breakdown for a period or a department. |
+| **People API** | The same data and filters through `/api/people/`. | Feed per-person stats into other tools. |
 
 ---
 
@@ -76,6 +71,7 @@
 | Feature | Description | Relevant Context / Use Case |
 | :--- | :--- | :--- |
 | **Themes** | Multiple color themes for the entire UI, selectable in **Settings → Theme**. | Reduces eye strain and lets users pick a look that suits them — from clean light modes to sleek dark interfaces. |
+| **Running Campaign Warning** | Editing a landing page, template or profile that a running campaign uses shows a warning that changes apply to it immediately. | Prevents accidental edits to live campaigns. |
 | **In-App API Documentation** | Built-in **API Documentation page** accessible from the UI, documenting all Anglerphish API endpoints including new ones for SMS, Campaign Sets, QR codes, and more. | Enables developers and integrators to quickly reference available APIs without leaving the application. |
 
 ---
@@ -84,15 +80,8 @@
 
 | Feature | Description | Relevant Context / Use Case |
 | :--- | :--- | :--- |
-| **Teams** | Every template, landing page, profile, group, campaign, report and other item belongs to a **team**. Members share their team's items and teams are **isolated from each other**. On upgrade everything moves into a team named **Default**. | Run separate clients or departments in one install without mixing their data. |
-| **Team Switcher** | Users who can see more than one team switch with the selector next to the logo (labelled **workspace**). API calls use the **`X-Team-Id`** header, otherwise the browser session's team, otherwise the user's first team. | Move between teams without logging out, and target a team from scripts. |
-| **Roles** | **Admins** see everything in every team. In each team a user is an **Operator** (builds and launches) or a **Builder** (builds and saves drafts, but cannot send). | Let junior staff prepare campaigns that an Operator reviews and launches. |
-| **Builder Limits** | Builders cannot launch, resend, complete or delete campaigns and campaign sets, send test emails or SMS, unlock groups, or manage sending and SMS profiles. They can view profiles and pick them in drafts. The UI hides what they cannot do. | Keeps sending under the control of Operators. |
-| **Team Management** | **User Management > Teams** creates, renames and deletes teams and manages members and roles. The default team cannot be deleted and a team with items cannot be deleted. | Central control of who can reach what. |
-| **Unique Names per Team** | Templates, SMS templates, landing pages, sending profiles, SMS profiles, groups and URL templates need a name that is unique within the team. Pickers show **(created by name)** when two items share a name. | Avoids picking the wrong item. |
-| **Created by / Launched by** | Campaigns record who created and who launched them, shown on the results page. Deleting a user or removing a member keeps their items. | Accountability without losing work when people leave. |
-| **Running Campaign Warning** | Editing a landing page, template or profile used by a running campaign shows **"Used by N running campaign(s)"** and warns that changes apply immediately. | Prevents accidental edits to live campaigns. |
-| **Per-Team Global Variables and Stats** | Global variables and non-campaign stats are kept per team. | Each team keeps its own company details and inbox stats. |
+| **Teams (Workspaces)** | Each team is a separate **workspace** with its own templates, pages, profiles, groups, campaigns and reports. Members share their team's items, and teams cannot see each other's. Users in several teams switch from the selector next to the logo, and admins manage teams and members under **User Management > Teams**. | Run separate clients or engagements in one install without mixing their data. |
+| **Operator and Builder Roles** | In each team a user is an **Operator**, who builds and launches, or a **Builder**, who prepares campaigns and drafts but cannot send anything. Admins can do everything in every team. | Let contributors build campaigns while Operators decide what goes out. |
 
 ---
 
@@ -100,7 +89,7 @@
 
 | Feature | Description | Relevant Context / Use Case |
 | :--- | :--- | :--- |
-| **MFA SMS Limits** | On MFA landing pages a typed phone number is only used when the recipient has no stored phone and the page has a phone field. The **first number is locked** to the recipient, each recipient gets at most **3 codes**, and every code shows on the timeline with its number. The SMS message must contain `{{.Code}}` and fit in 160 characters. On generic campaigns a shared link locks to the first visitor. | Stops a recipient link from being used to send SMS to any number. |
+| **MFA SMS Limits** | Each recipient gets at most **3 MFA codes** on one locked number. On generic campaigns every visitor can use their own number, within a **per-link limit** set when the campaign is created. | Stops a phishing link from being used to send SMS to any number. |
 | **Database Encryption** | Optional **AES-256-GCM encryption** for sensitive database fields (SMTP passwords, SMS provider credentials, IMAP passwords, Captured Data and the SSO client secret). Enabled via `ANGLERPHISH_ENCRYPTION_KEY` environment variable. | Protects sensitive credentials at rest. Managed from an admin-only **Settings > DB Encryption** tab: key generation, status, previews, migration to encrypted state, reverse migration back to plaintext, unlock and recovery. Backward compatible—works with or without encryption enabled. |
 | **Admin SSO (OIDC)** | Optional **OIDC login** for the admin UI only, compatible with any standard provider (Keycloak, Microsoft Entra ID, and others). Users in a configured IdP group are mapped to pre-provisioned local accounts. Password login is restricted to the `admin` break-glass account when SSO is enabled. | Restrict admin access via your identity provider without changing campaign or API authentication. Configured from an admin-only **Settings > SSO** tab and applied live, with no restart. Provider presets for Microsoft Entra ID, Keycloak and Okta, plus a Test connection button. The client secret is stored in the database and covered by DB encryption. |
 
