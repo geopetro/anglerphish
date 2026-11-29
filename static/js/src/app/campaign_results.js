@@ -518,8 +518,10 @@ function exportAsCSV(scope) {
     switch (scope) {
         case "results":
             csvScope = campaign.results.map(result => {
-                // Exclude sms_target field
-                const { sms_target, ...rest } = result;
+                const { sms_target, mfa_link_sent, ...rest } = result;
+                if (campaign.type === "generic") {
+                    rest.mfa_link_sent = mfa_link_sent;
+                }
                 return rest;
             });
             break;
@@ -1130,8 +1132,9 @@ function poll() {
                             var eventCounts = countEventsPerLink(campaign.timeline, result.id);
                             rowData[4] = eventCounts.clicks;
                             rowData[5] = eventCounts.submissions;
-                            rowData[6] = getBestStatus(result, campaign.timeline);
-                            rowData[7] = moment(result.send_date).format('MMMM Do YYYY, h:mm:ss a');
+                            rowData[6] = result.mfa_link_sent || 0;
+                            rowData[7] = getBestStatus(result, campaign.timeline);
+                            rowData[8] = moment(result.send_date).format('MMMM Do YYYY, h:mm:ss a');
                             genericLinksTable.row(i).data(rowData);
                             
                             if (row.child.isShown()) {
@@ -1286,7 +1289,7 @@ function load() {
                     // Setup the generic links table
                     var genericLinksTable = $("#genericLinksTable").DataTable({
                         destroy: true,
-                        "order": [[7, "desc"]], // Order by Created date descending
+                        "order": [[8, "desc"]], // Order by Created date descending
                         columnDefs: [{
                             orderable: false,
                             targets: "no-sort"
@@ -1320,10 +1323,22 @@ function load() {
                             "targets": [5]
                         },
                         {
+                            className: "text-center",
+                            "visible": !!campaign.page_mfa_enabled,
                             "render": function (data, type, row) {
-                                return createStatusLabel(data, row[7])
+                                if (type !== "display") {
+                                    return data;
+                                }
+                                var cls = data >= campaign.mfa_link_budget ? "label label-warning" : "";
+                                return '<span class="' + cls + '">' + data + ' / ' + campaign.mfa_link_budget + '</span>';
                             },
                             "targets": [6]
+                        },
+                        {
+                            "render": function (data, type, row) {
+                                return createStatusLabel(data, row[8])
+                            },
+                            "targets": [7]
                         }]
                     });
                     genericLinksTable.clear();
@@ -1351,6 +1366,7 @@ function load() {
                             '</div>',
                             eventCounts.clicks,
                             eventCounts.submissions,
+                            result.mfa_link_sent || 0,
                             getBestStatus(result, campaign.timeline),
                             moment(result.send_date).format('MMMM Do YYYY, h:mm:ss a')
                         ]);
@@ -1647,8 +1663,8 @@ function load() {
 function renderGenericTimeline(data) {
     var linkId = data[0];
     var linkName = data[2]; // Link name
-    var status = data[6];
-    var created = data[7];
+    var status = data[7];
+    var created = data[8];
     
     var results = '<div class="timeline col-sm-12 well well-lg">' +
         '<h6>Timeline for ' + escapeHtml(linkName) + '</h6>' +

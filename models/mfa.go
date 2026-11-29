@@ -451,3 +451,114 @@ func GetMFAInjectedPage(rid string, errorMessage string) string {
 </body>
 </html>`
 }
+
+// DefaultMFALinkBudget is the default cap on MFA SMS sent through one generic link.
+const DefaultMFALinkBudget = 50
+
+// ErrMFALinkBudgetReached is returned once a generic link has used its MFA SMS budget.
+var ErrMFALinkBudgetReached = errors.New("MFA code budget reached for this link")
+
+// MaxMFALinkBudget is the highest per-link MFA budget a generic campaign can set.
+const MaxMFALinkBudget = 10000
+
+// ErrInvalidMFALinkBudget is returned when a generic campaign sets a negative budget.
+var ErrInvalidMFALinkBudget = errors.New("Max MFA codes per link cannot be negative")
+
+// ErrMFALinkBudgetTooHigh is returned when a generic campaign sets a budget above MaxMFALinkBudget.
+var ErrMFALinkBudgetTooHigh = errors.New("Max MFA codes per link must be 10000 or less")
+
+// MFALinkCode is the MFA state of one phone number on a generic link.
+type MFALinkCode struct {
+	Id        int64     `json:"id" gorm:"column:id; primary_key:yes"`
+	RId       string    `json:"r_id" gorm:"column:r_id"`
+	Phone     string    `json:"phone" gorm:"column:phone"`
+	Code      string    `json:"code" gorm:"column:code"`
+	SendCount int       `json:"send_count" gorm:"column:send_count"`
+	CreatedAt time.Time `json:"created_at" gorm:"column:created_at"`
+	Verified  bool      `json:"verified" gorm:"column:verified;default:false"`
+}
+
+func (MFALinkCode) TableName() string { return "mfa_link_codes" }
+
+// ReserveLinkMFASend counts one MFA SMS for phone on a generic link. Each number
+// is capped at MaxMFASMSPerRecipient and the link as a whole at budget.
+func ReserveLinkMFASend(rid string, phone string, budget int) error {
+	phone = normalizeMFAPhone(phone)
+	tx := db.Begin()
+	if tx.Error != nil {
+		return tx.Error
+	}
+	row := &MFALinkCode{RId: rid, Phone: phone, CreatedAt: time.Now().UTC()}
+	if err := tx.Create(row).Error; err != nil {
+		existing := &MFALinkCode{}
+		if tx.Where("r_id = ? AND phone = ?", rid, phone).First(existing).Error != nil {
+			tx.Rollback()
+			return err
+		}
+	}
+	res := tx.Model(&MFALinkCode{}).
+		Where("r_id = ? AND phone = ? AND send_count < ?", rid, phone, MaxMFASMSPerRecipient).
+		UpdateColumn("send_count", gorm.Expr("send_count + 1"))
+	if res.Error != nil {
+		tx.Rollback()
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		tx.Rollback()
+		return ErrMFASendLimitReached
+	}
+	res = tx.Model(&Result{}).
+		Where("r_id = ? AND mfa_link_sent < ?", rid, budget).
+		UpdateColumn("mfa_link_sent", gorm.Expr("mfa_link_sent + 1"))
+	if res.Error != nil {
+		tx.Rollback()
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		tx.Rollback()
+		return ErrMFALinkBudgetReached
+	}
+	return tx.Commit().Error
+}
+
+// SaveLinkMFACode stores the code delivered to phone on a generic link.
+func SaveLinkMFACode(rid string, phone string, code string) error {
+	return db.Model(&MFALinkCode{}).
+		Where("r_id = ? AND phone = ?", rid, normalizeMFAPhone(phone)).
+		UpdateColumns(map[string]interface{}{
+			"code":       code,
+			"created_at": time.Now().UTC(),
+			"verified":   false,
+		}).Error
+}
+
+// VerifyLinkMFACode reports whether code matches the code of any number on the link.
+func VerifyLinkMFACode(rid string, submittedCode string) (bool, error) {
+	rows := []MFALinkCode{}
+	if err := db.Where("r_id = ? AND code <> ''", rid).Find(&rows).Error; err != nil {
+		return false, err
+	}
+	for _, r := range rows {
+		if strings.EqualFold(r.Code, submittedCode) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// MarkLinkMFACodeVerified marks the rows of the link whose code matches.
+func MarkLinkMFACodeVerified(rid string, submittedCode string) error {
+	rows := []MFALinkCode{}
+	if err := db.Where("r_id = ? AND code <> ''", rid).Find(&rows).Error; err != nil {
+		return err
+	}
+	for _, r := range rows {
+		if !strings.EqualFold(r.Code, submittedCode) {
+			continue
+		}
+		if err := db.Model(&MFALinkCode{}).Where("id = ?", r.Id).Update("verified", true).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}

@@ -378,3 +378,91 @@ func (s *ModelsSuite) TestSaveMFACodeKeepsLockAndCount(c *check.C) {
 	c.Assert(latest.Phone, check.Equals, "+15550001111")
 	c.Assert(latest.SendCount, check.Equals, 2)
 }
+
+func (s *ModelsSuite) linkResult(c *check.C, rid string) {
+	c.Assert(db.Save(&Result{RId: rid, Status: StatusSending}).Error, check.Equals, nil)
+}
+
+func (s *ModelsSuite) linkSent(c *check.C, rid string) int {
+	r := Result{}
+	c.Assert(db.Where("r_id = ?", rid).First(&r).Error, check.Equals, nil)
+	return r.MFALinkSent
+}
+
+func (s *ModelsSuite) TestReserveLinkMFASendPerNumberCap(c *check.C) {
+	s.linkResult(c, "link1")
+	for i := 0; i < MaxMFASMSPerRecipient; i++ {
+		c.Assert(ReserveLinkMFASend("link1", "15550000001", 50), check.Equals, nil)
+	}
+	c.Assert(ReserveLinkMFASend("link1", "15550000001", 50), check.Equals, ErrMFASendLimitReached)
+	c.Assert(ReserveLinkMFASend("link1", "15550000002", 50), check.Equals, nil)
+}
+
+func (s *ModelsSuite) TestReserveLinkMFASendNormalizesNumber(c *check.C) {
+	s.linkResult(c, "link1")
+	c.Assert(ReserveLinkMFASend("link1", "+30 690 000 0001", 50), check.Equals, nil)
+	c.Assert(ReserveLinkMFASend("link1", "306900000001", 50), check.Equals, nil)
+	c.Assert(ReserveLinkMFASend("link1", "+306900000001", 50), check.Equals, nil)
+	c.Assert(ReserveLinkMFASend("link1", "306900000001", 50), check.Equals, ErrMFASendLimitReached)
+}
+
+func (s *ModelsSuite) TestReserveLinkMFASendBudget(c *check.C) {
+	s.linkResult(c, "link1")
+	c.Assert(ReserveLinkMFASend("link1", "15550000001", 2), check.Equals, nil)
+	c.Assert(ReserveLinkMFASend("link1", "15550000002", 2), check.Equals, nil)
+	c.Assert(ReserveLinkMFASend("link1", "15550000003", 2), check.Equals, ErrMFALinkBudgetReached)
+	n := 0
+	c.Assert(db.Model(&MFALinkCode{}).Where("r_id = ? AND phone = ?", "link1", "15550000003").Count(&n).Error, check.Equals, nil)
+	c.Assert(n, check.Equals, 0)
+	c.Assert(s.linkSent(c, "link1"), check.Equals, 2)
+}
+
+func (s *ModelsSuite) TestReserveLinkMFASendBudgetConcurrent(c *check.C) {
+	s.linkResult(c, "link1")
+	phones := []string{"1555000001", "1555000002", "1555000003", "1555000004", "1555000005",
+		"1555000006", "1555000007", "1555000008", "1555000009", "1555000010"}
+	errs := make([]error, len(phones))
+	var wg sync.WaitGroup
+	for i, p := range phones {
+		wg.Add(1)
+		go func(i int, p string) {
+			defer wg.Done()
+			errs[i] = ReserveLinkMFASend("link1", p, 1)
+		}(i, p)
+	}
+	wg.Wait()
+	ok := 0
+	for _, err := range errs {
+		if err == nil {
+			ok++
+		} else {
+			c.Assert(err, check.Equals, ErrMFALinkBudgetReached)
+		}
+	}
+	c.Assert(ok, check.Equals, 1)
+	c.Assert(s.linkSent(c, "link1"), check.Equals, 1)
+}
+
+func (s *ModelsSuite) TestVerifyLinkMFACodeAnyVisitor(c *check.C) {
+	s.linkResult(c, "link1")
+	c.Assert(ReserveLinkMFASend("link1", "15550000001", 50), check.Equals, nil)
+	c.Assert(ReserveLinkMFASend("link1", "15550000002", 50), check.Equals, nil)
+	c.Assert(SaveLinkMFACode("link1", "15550000001", "111111"), check.Equals, nil)
+	c.Assert(SaveLinkMFACode("link1", "+1 555 000 0002", "222222"), check.Equals, nil)
+	ok, err := VerifyLinkMFACode("link1", "111111")
+	c.Assert(err, check.Equals, nil)
+	c.Assert(ok, check.Equals, true)
+	ok, err = VerifyLinkMFACode("link1", "222222")
+	c.Assert(err, check.Equals, nil)
+	c.Assert(ok, check.Equals, true)
+	ok, err = VerifyLinkMFACode("link1", "333333")
+	c.Assert(err, check.Equals, nil)
+	c.Assert(ok, check.Equals, false)
+
+	c.Assert(MarkLinkMFACodeVerified("link1", "222222"), check.Equals, nil)
+	a, b := MFALinkCode{}, MFALinkCode{}
+	c.Assert(db.Where("r_id = ? AND phone = ?", "link1", "15550000001").First(&a).Error, check.Equals, nil)
+	c.Assert(db.Where("r_id = ? AND phone = ?", "link1", "15550000002").First(&b).Error, check.Equals, nil)
+	c.Assert(a.Verified, check.Equals, false)
+	c.Assert(b.Verified, check.Equals, true)
+}

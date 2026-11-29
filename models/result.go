@@ -38,7 +38,15 @@ type Result struct {
 	Replied      bool      `json:"replied" sql:"not null;default:false"`
 	ModifiedDate time.Time `json:"modified_date"`
 	SMSTarget    bool      `json:"sms_target" sql:"default:false"`
+	MFALinkSent  int       `json:"mfa_link_sent" sql:"default:0"`
 	BaseRecipient
+}
+
+// BeforeSave keeps full-row saves from overwriting the counter that
+// ReserveLinkMFASend increments atomically.
+func (r *Result) BeforeSave(scope *gorm.Scope) error {
+	scope.Search.Omit(append(scope.OmitAttrs(), "mfa_link_sent")...)
+	return nil
 }
 
 func (r *Result) createEvent(status string, details interface{}) (*Event, error) {

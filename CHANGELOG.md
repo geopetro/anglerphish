@@ -17,6 +17,7 @@ All notable changes to Anglerphish are documented here.
   - **Per-team settings** - Global variables and non-campaign stats are now kept per team.
   - **API** - New `/api/teams/` endpoints, team lists on `/api/users/`, `created_by` and `launched_by` on campaigns and `created_by` on items. See the API documentation.
 - **Builder role** - A Builder prepares campaigns and saves drafts but cannot send anything. Creating, deleting, completing or resending campaigns, creating, deleting or completing campaign sets, launching drafts, test emails, test SMS, Direct Injection test sends and unlocking a locked group are refused with 403. Locking a group is allowed. Builders can view sending and SMS profiles and pick them in drafts, and the interface hides what a Builder cannot do.
+- **MFA on generic campaigns** - On generic campaigns whose landing page has MFA enabled, every visitor can enter their own number and gets up to 3 codes per number. All codes sent through one link count against **Max MFA codes per link**, set in the New Campaign window (default 50, up to 10000), and the generic links table shows **MFA codes sent**.
 - **Running campaign warning** - Editing a landing page, email template, SMS template, sending profile or SMS profile that a running campaign in the same team uses now shows "Used by N running campaign(s)" and warns that changes apply to them immediately.
 
 ### Changed
@@ -37,7 +38,7 @@ All notable changes to Anglerphish are documented here.
 ### Notes
 - **Back up before upgrading** - On upgrade, everything moves into a team named **Default** and every non-admin user becomes an Operator in it. The default team can be renamed, and it stays the default whatever its name. Once teams are in use the upgrade cannot be undone, so back up the database first.
 - **Existing data** - Names that were duplicated across different users are kept. Items that no existing user owned stay hidden. Global variables and non-campaign stats are merged into the Default team. When both users had the same variable, the value of the admin with the lowest id wins, then the lowest user id, and each dropped value is written to the log.
-- **MFA on generic campaigns** - A generic campaign uses one shared link, so the MFA phone locks to the first visitor who uses it. Use an email or SMS campaign when each recipient needs their own number.
+- **MFA on generic campaigns** - A generic MFA code sent before the upgrade cannot be verified after it, and each existing generic link starts with a fresh budget of 50.
 
 ---
 

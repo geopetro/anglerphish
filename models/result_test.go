@@ -170,3 +170,16 @@ func (s *ModelsSuite) TestReportCreditedByTrackingId(ch *check.C) {
 	ch.Assert(got.Replied, check.Equals, true)
 	ch.Assert(got.TeamId, check.Equals, b.TeamId)
 }
+
+func (s *ModelsSuite) TestResultSaveKeepsMFALinkSent(c *check.C) {
+	created := Result{RId: "keep1", Status: StatusSending, MFALinkSent: 7}
+	c.Assert(db.Save(&created).Error, check.Equals, nil)
+	c.Assert(s.linkSent(c, "keep1"), check.Equals, 0)
+
+	stale := Result{}
+	c.Assert(db.Where("r_id = ?", "keep1").First(&stale).Error, check.Equals, nil)
+	c.Assert(ReserveLinkMFASend("keep1", "15550000001", 50), check.Equals, nil)
+	stale.Status = StatusSuccess
+	c.Assert(db.Save(&stale).Error, check.Equals, nil)
+	c.Assert(s.linkSent(c, "keep1"), check.Equals, 1)
+}

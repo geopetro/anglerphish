@@ -383,6 +383,9 @@ function launch() {
                 }
                 
                 // Add type-specific properties
+                if (campaignType === "generic") {
+                    campaign.mfa_link_budget = parseInt($("#mfa_link_budget").val(), 10) || 50;
+                }
                 if (campaignType === "email") {
                     campaign.template = {
                         id: parseInt($("#template").select2("data")[0].id, 10)
@@ -527,6 +530,7 @@ function dismiss() {
     $("#template").val("").change();
     $("#sms_template").val("").change();
     $("#page").val("").change();
+    $("#mfa_link_budget").val(50);
     $("#url").val("");
     $("#urlLengthIndicator").html("");
     $("#profile").val("").change();
@@ -818,6 +822,7 @@ function copy(idx) {
                 $("#sms_profile_div").hide();
                 $("#groups_div").hide();
                 $("#generic_info_div").show();
+                $("#mfa_link_budget").val(campaign.mfa_link_budget || 50);
             } else {
                 // Email campaign (default) - show email fields, hide SMS fields
                 $("#email_template_div").show();
@@ -1157,6 +1162,8 @@ function updateCampaignPanel() {
     $("#previewTemplateBtn").prop("disabled", !selectedItem("#template"));
     $("#previewSMSTemplateBtn").prop("disabled", !selectedItem("#sms_template"));
     $("#previewPageBtn").prop("disabled", !selectedItem("#page"));
+    var pageItem = selectedItem("#page");
+    $("#mfa_link_budget_group").toggle(isGeneric && !!(pageItem && pageItem.enable_mfa));
 
     // Readiness
     var items = campaignChecklist();

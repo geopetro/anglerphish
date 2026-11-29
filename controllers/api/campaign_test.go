@@ -187,3 +187,112 @@ func TestInUseListsRunningCampaigns(t *testing.T) {
 		}
 	}
 }
+
+func postGenericMFACampaign(t *testing.T, tc *testContext, name string, budget int) *httptest.ResponseRecorder {
+	t.Helper()
+	p := models.Page{Name: name + " page", HTML: "<html></html>", EnableMFA: true, TeamId: defaultScope().TeamId, UserId: 1}
+	if err := models.PostPage(&p); err != nil {
+		t.Fatal(err)
+	}
+	body := map[string]interface{}{
+		"name":            name,
+		"type":            "generic",
+		"url":             "http://127.0.0.1",
+		"launch_date":     time.Now().UTC().Format(time.RFC3339),
+		"page":            map[string]interface{}{"id": p.Id},
+		"mfa_link_budget": budget,
+	}
+	return encryptionRequest(t, tc, tc.apiKey, http.MethodPost, "/api/campaigns/", body)
+}
+
+func getCampaignResults(t *testing.T, tc *testContext, id int64) map[string]interface{} {
+	t.Helper()
+	w := encryptionRequest(t, tc, tc.apiKey, http.MethodGet, fmt.Sprintf("/api/campaigns/%d/results", id), nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("results: %d %s", w.Code, w.Body.String())
+	}
+	got := map[string]interface{}{}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func TestGenericCampaignResultsIncludeMFABudget(t *testing.T) {
+	tc := setupTest(t)
+	tc.apiServer = NewServer(WithWorker(nil))
+	w := postGenericMFACampaign(t, tc, "generic budget", 12)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", w.Code, w.Body.String())
+	}
+	created := models.Campaign{}
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	got := getCampaignResults(t, tc, created.Id)
+	if got["page_mfa_enabled"] != true || got["mfa_link_budget"] != float64(12) {
+		t.Fatalf("unexpected budget fields: %v %v", got["page_mfa_enabled"], got["mfa_link_budget"])
+	}
+	rs, _ := got["results"].([]interface{})
+	if len(rs) == 0 {
+		t.Fatal("expected a result")
+	}
+	if sent, ok := rs[0].(map[string]interface{})["mfa_link_sent"]; !ok || sent != float64(0) {
+		t.Fatalf("unexpected mfa_link_sent %v", sent)
+	}
+}
+
+func TestPostCampaignIgnoresBudgetForEmail(t *testing.T) {
+	tc := setupTest(t)
+	tc.apiServer = NewServer(WithWorker(nil))
+	body := campaignRefs(t, "email budget")
+	body["mfa_link_budget"] = 5
+	w := encryptionRequest(t, tc, tc.apiKey, http.MethodPost, "/api/campaigns/", body)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", w.Code, w.Body.String())
+	}
+	created := models.Campaign{}
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	got := getCampaignResults(t, tc, created.Id)
+	if got["page_mfa_enabled"] != false {
+		t.Fatalf("expected page_mfa_enabled false, got %v", got["page_mfa_enabled"])
+	}
+}
+
+func TestGenericCampaignRejectsNegativeBudget(t *testing.T) {
+	tc := setupTest(t)
+	tc.apiServer = NewServer(WithWorker(nil))
+	w := postGenericMFACampaign(t, tc, "negative budget", -1)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
+	}
+	resp := models.Response{}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Message != models.ErrInvalidMFALinkBudget.Error() {
+		t.Fatalf("unexpected message %q", resp.Message)
+	}
+}
+
+func TestGenericCampaignBudgetUpperLimit(t *testing.T) {
+	tc := setupTest(t)
+	tc.apiServer = NewServer(WithWorker(nil))
+	w := postGenericMFACampaign(t, tc, "too high budget", models.MaxMFALinkBudget+1)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
+	}
+	resp := models.Response{}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Message != models.ErrMFALinkBudgetTooHigh.Error() {
+		t.Fatalf("unexpected message %q", resp.Message)
+	}
+	w = postGenericMFACampaign(t, tc, "max budget", models.MaxMFALinkBudget)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d: %s", w.Code, w.Body.String())
+	}
+}

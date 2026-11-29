@@ -67,6 +67,7 @@
   "smtp": {"id": 1},
   "groups": [{"id": 4}, {"id": 5}]
 }</code></pre>
+                <p>Generic campaigns (<code>"type": "generic"</code>) also accept <code>mfa_link_budget</code>, the most MFA codes that can be sent through one link. It defaults to 50, must be between 1 and 10000 and is used only when the landing page has MFA enabled. A value outside that range returns <code>400</code>. <code>GET /api/campaigns/:id/results</code> returns <code>page_mfa_enabled</code> and <code>mfa_link_budget</code> for the campaign and <code>mfa_link_sent</code> for each result.</p>
             </div>
 
             <div class="endpoint-doc">

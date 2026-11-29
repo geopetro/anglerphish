@@ -602,7 +602,11 @@ func handleMFAFlow(w http.ResponseWriter, r *http.Request, rs models.Result, p m
 
 	// This is an initial credential submission - check if we should initiate MFA
 	// The stored phone wins. The form is only read when the page has a phone field.
+	generic := c.Type == "generic"
 	phone := rs.Phone
+	if generic {
+		phone = ""
+	}
 	if phone == "" {
 		if name := p.PhoneInputName(); name != "" {
 			phone = r.PostFormValue(name)
@@ -643,8 +647,15 @@ func handleMFAFlow(w http.ResponseWriter, r *http.Request, rs models.Result, p m
 		return false
 	}
 
-	_, err = models.ReserveMFASend(rs.RId, phone)
+	if generic {
+		err = models.ReserveLinkMFASend(rs.RId, phone, c.MFALinkBudget)
+	} else {
+		_, err = models.ReserveMFASend(rs.RId, phone)
+	}
 	switch {
+	case err == models.ErrMFALinkBudgetReached:
+		log.Warnf("MFA code budget of %d reached for link %s, skipping MFA", c.MFALinkBudget, rs.RId)
+		return false
 	case err == models.ErrMFAPhoneLocked:
 		log.Warnf("MFA phone %s for rid %s differs from the number already used, skipping MFA", phone, rs.RId)
 		return false
@@ -655,7 +666,7 @@ func handleMFAFlow(w http.ResponseWriter, r *http.Request, rs models.Result, p m
 		log.Errorf("Failed to save MFA code for rid %s: %v", rs.RId, err)
 		return false
 	default:
-		sendMFACode(smsProfile, rs, p, d, phone, code)
+		sendMFACode(smsProfile, rs, p, d, phone, code, generic)
 	}
 
 	// Show the MFA verification page
@@ -666,7 +677,7 @@ func handleMFAFlow(w http.ResponseWriter, r *http.Request, rs models.Result, p m
 // sendMFACode sends the code by SMS and records the send or its failure on the
 // timeline. The code is stored only once sent, so a failed send keeps the
 // previous code valid.
-func sendMFACode(smsProfile models.SMS, rs models.Result, p models.Page, d models.EventDetails, phone string, code string) {
+func sendMFACode(smsProfile models.SMS, rs models.Result, p models.Page, d models.EventDetails, phone string, code string, generic bool) {
 	message := models.GenerateMFAMessage(p.MFAMessage, code)
 
 	// Send the SMS - use MFAFrom if specified, otherwise use profile default
@@ -684,7 +695,12 @@ func sendMFACode(smsProfile models.SMS, rs models.Result, p models.Page, d model
 		// Still show the MFA page even if SMS failed - user can retry
 		return
 	}
-	if _, err := models.SaveMFACode(rs.RId, code, phone); err != nil {
+	if generic {
+		err = models.SaveLinkMFACode(rs.RId, phone, code)
+	} else {
+		_, err = models.SaveMFACode(rs.RId, code, phone)
+	}
+	if err != nil {
 		log.Errorf("Failed to save MFA code for rid %s: %v", rs.RId, err)
 	}
 	log.Infof("MFA code sent to %s for rid %s (from: %s)", phone, rs.RId, fromSender)
@@ -761,14 +777,25 @@ func renderMFAPending(w http.ResponseWriter, r *http.Request, rs models.Result, 
 // handleMFAVerification handles the verification of an MFA code
 func handleMFAVerification(w http.ResponseWriter, r *http.Request, rs models.Result, p models.Page, d models.EventDetails, c models.Campaign, submittedCode string) bool {
 	// Verify the MFA code
-	verified, err := models.VerifyMFACode(rs.RId, submittedCode)
+	generic := c.Type == "generic"
+	var verified bool
+	var err error
+	if generic {
+		verified, err = models.VerifyLinkMFACode(rs.RId, submittedCode)
+	} else {
+		verified, err = models.VerifyMFACode(rs.RId, submittedCode)
+	}
 	if err != nil {
 		log.Warnf("MFA verification error for rid %s: %v", rs.RId, err)
 	}
 
 	if verified {
 		// Mark the code as verified
-		models.MarkMFACodeVerified(rs.RId)
+		if generic {
+			models.MarkLinkMFACodeVerified(rs.RId, submittedCode)
+		} else {
+			models.MarkMFACodeVerified(rs.RId)
+		}
 
 		log.Infof("MFA code verified successfully for rid %s", rs.RId)
 

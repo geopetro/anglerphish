@@ -1119,3 +1119,28 @@ func (s *ModelsSuite) TestRunningCampaignsUsing(c *check.C) {
 	_, err = RunningCampaignsUsing("group", 1, s.scope())
 	c.Assert(err, check.NotNil)
 }
+
+func (s *ModelsSuite) TestGenericCampaignBudgetDefaults(ch *check.C) {
+	p := Page{Name: "Budget Page", HTML: "<html></html>", UserId: 1, TeamId: s.scope().TeamId}
+	ch.Assert(PostPage(&p), check.Equals, nil)
+	c := Campaign{Name: "Generic", Type: "generic", UserId: 1, TeamId: s.scope().TeamId, Page: Page{Id: p.Id}}
+	ch.Assert(PostCampaign(&c, s.scope()), check.Equals, nil)
+	ch.Assert(c.MFALinkBudget, check.Equals, 50)
+	got, err := GetCampaign(c.Id, s.scope())
+	ch.Assert(err, check.Equals, nil)
+	ch.Assert(got.MFALinkBudget, check.Equals, 50)
+
+	bad := Campaign{Name: "Generic bad", Type: "generic", UserId: 1, TeamId: s.scope().TeamId, Page: Page{Id: p.Id}, MFALinkBudget: -1}
+	ch.Assert(PostCampaign(&bad, s.scope()), check.Equals, ErrInvalidMFALinkBudget)
+	high := Campaign{Name: "Generic high", Type: "generic", UserId: 1, TeamId: s.scope().TeamId, Page: Page{Id: p.Id}, MFALinkBudget: MaxMFALinkBudget + 1}
+	ch.Assert(PostCampaign(&high, s.scope()), check.Equals, ErrMFALinkBudgetTooHigh)
+	max := Campaign{Name: "Generic max", Type: "generic", UserId: 1, TeamId: s.scope().TeamId, Page: Page{Id: p.Id}, MFALinkBudget: MaxMFALinkBudget}
+	ch.Assert(PostCampaign(&max, s.scope()), check.Equals, nil)
+
+	e := s.createCampaignDependencies(ch)
+	e.MFALinkBudget = 7
+	ch.Assert(PostCampaign(&e, s.scope()), check.Equals, nil)
+	got, err = GetCampaign(e.Id, s.scope())
+	ch.Assert(err, check.Equals, nil)
+	ch.Assert(got.MFALinkBudget, check.Equals, 50)
+}

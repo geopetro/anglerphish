@@ -1,6 +1,7 @@
 package models
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -49,6 +50,7 @@ type Campaign struct {
 	HTTPAuth           bool        `json:"basicauth" sql:"column:http_auth"`
 	CampaignSetId      int64       `json:"campaign_set_id,omitempty"`
 	RandomizeSendOrder bool        `json:"randomize_send_order" sql:"default:false"`
+	MFALinkBudget      int         `json:"mfa_link_budget" sql:"default:50"`
 }
 
 // CampaignResults is a struct representing the results from a campaign
@@ -61,6 +63,9 @@ type CampaignResults struct {
 	URLParam string   `json:"urlparam"`
 	Results  []Result `json:"results,omitempty"`
 	Events   []Event  `json:"timeline,omitempty"`
+
+	PageMFAEnabled bool `json:"page_mfa_enabled" gorm:"-"`
+	MFALinkBudget  int  `json:"mfa_link_budget"`
 
 	CreatedBy  int64 `json:"created_by" gorm:"column:user_id"`
 	LaunchedBy int64 `json:"launched_by"`
@@ -280,6 +285,7 @@ func (c *Campaign) Validate() error {
 			return err
 		}
 	case "sms":
+		c.MFALinkBudget = DefaultMFALinkBudget
 		// SMS campaigns require groups
 		if len(c.Groups) == 0 {
 			return ErrGroupNotSpecified
@@ -288,6 +294,7 @@ func (c *Campaign) Validate() error {
 			return err
 		}
 	default: // Default to email validation
+		c.MFALinkBudget = DefaultMFALinkBudget
 		// Email campaigns require groups
 		if len(c.Groups) == 0 {
 			return ErrGroupNotSpecified
@@ -349,6 +356,14 @@ func (c *Campaign) validateSMS() error {
 func (c *Campaign) validateGeneric() error {
 	if c.Page.Name == "" && c.Page.Id == 0 {
 		return ErrPageNotSpecified
+	}
+	switch {
+	case c.MFALinkBudget == 0:
+		c.MFALinkBudget = DefaultMFALinkBudget
+	case c.MFALinkBudget < 0:
+		return ErrInvalidMFALinkBudget
+	case c.MFALinkBudget > MaxMFALinkBudget:
+		return ErrMFALinkBudgetTooHigh
 	}
 	return nil
 }
@@ -898,6 +913,13 @@ func GetCampaignResults(id int64, sc Scope) (CampaignResults, error) {
 			"campaign_id": id,
 			"error":       err,
 		}).Error(err)
+		return cr, err
+	}
+	err = db.Table("pages").Joins("JOIN campaigns ON campaigns.page_id = pages.id").
+		Where("campaigns.id=? and campaigns.team_id=?", cr.Id, sc.TeamId).
+		Select("pages.enable_mfa").Row().Scan(&cr.PageMFAEnabled)
+	if err != nil && err != sql.ErrNoRows {
+		log.Errorf("%s: page not found for campaign", err)
 		return cr, err
 	}
 	err = db.Table("results").Where("campaign_id=? and team_id=?", cr.Id, sc.TeamId).Find(&cr.Results).Error

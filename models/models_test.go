@@ -87,6 +87,7 @@ func (s *ModelsSuite) TearDownTest(c *check.C) {
 	db.Delete(DMISettings{})
 	db.Delete(URLTemplate{}, "is_preset = ?", false)
 	db.Delete(QRCode{})
+	db.Delete(MFALinkCode{})
 	db.Delete(Report{})
 	db.Delete(NonCampaignReport{})
 	db.Delete(EmailRequest{})
