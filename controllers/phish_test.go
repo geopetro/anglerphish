@@ -10,7 +10,9 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/gophish/gophish/config"
 	"github.com/gophish/gophish/models"
 )
 
@@ -1135,5 +1137,23 @@ func TestGenericMFAFailedSendCounts(t *testing.T) {
 	}
 	if r.MFALinkSent != 2 {
 		t.Fatalf("expected the failed send to count toward the budget, got %d", r.MFALinkSent)
+	}
+}
+
+func TestPhishingServerStartReturnsAfterShutdown(t *testing.T) {
+	ps := NewPhishingServer(config.PhishServer{ListenURL: "127.0.0.1:0"})
+	done := make(chan struct{})
+	go func() {
+		ps.Start()
+		close(done)
+	}()
+	time.Sleep(100 * time.Millisecond)
+	if err := ps.Shutdown(); err != nil {
+		t.Fatalf("unexpected shutdown error: %v", err)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Start did not return after Shutdown")
 	}
 }
