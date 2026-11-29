@@ -10,7 +10,7 @@ import (
 )
 
 func (s *ModelsSuite) postTestIMAP(c *check.C, password string) IMAP {
-	im := IMAP{Name: "imap", Host: "imap.example.com", Port: 993, Username: "reporter", Password: password, TLS: true}
+	im := IMAP{Name: "imap", Host: "127.0.0.1", Port: 993, Username: "reporter", Password: password, TLS: true}
 	c.Assert(PostIMAP(&im, s.scope()), check.IsNil)
 	return im
 }
