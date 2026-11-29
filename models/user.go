@@ -3,6 +3,8 @@ package models
 import (
 	"errors"
 	"time"
+
+	"github.com/jinzhu/gorm"
 )
 
 // ErrModifyingOnlyAdmin occurs when there is an attempt to modify the only
@@ -52,6 +54,25 @@ func GetUserByUsername(username string) (User, error) {
 	u := User{}
 	err := db.Preload("Role").Where("username = ?", username).First(&u).Error
 	return u, err
+}
+
+// GetUserByUsernameFold returns the user with an exact username match, or
+// else the only user whose username matches ignoring case. It returns
+// gorm.ErrRecordNotFound when there is no match or more than one.
+func GetUserByUsernameFold(username string) (User, error) {
+	u, err := GetUserByUsername(username)
+	if err != gorm.ErrRecordNotFound {
+		return u, err
+	}
+	us := []User{}
+	err = db.Preload("Role").Where("LOWER(username) = LOWER(?)", username).Limit(2).Find(&us).Error
+	if err != nil {
+		return User{}, err
+	}
+	if len(us) != 1 {
+		return User{}, gorm.ErrRecordNotFound
+	}
+	return us[0], nil
 }
 
 // PutUser updates the given user

@@ -27,6 +27,7 @@ All notable changes to Anglerphish are documented here.
 ### Fixed
 - **Stored secrets stay on the server** - The API no longer returns SMTP, IMAP and SMS passwords or tokens. Their fields show empty in the forms, and leaving them empty keeps the stored value.
 - **Launching with the mailer disabled** - Launching a campaign or campaign set on a server started with `--disable-mailer` no longer fails. The campaign is queued for the mailer instance, and test sends explain that sending is disabled on this server.
+- **SSO usernames ignore case** - An SSO login for `Jane.Doe@example.com` now finds the user `jane.doe`. An exact match still wins, and when several users differ only by case the login is refused. The **Username mapping** tooltip now explains that the part before the @ drops the domain.
 - **Copying a campaign keeps its groups** - Copy now fills in the groups the campaign was created with. Campaigns created before this release have no stored groups, so their copies still start without groups.
 - **Draft references** - A draft campaign set saved through the API with a template, page, profile or group given only by name now stores that item when the name is unique, and is refused when it is not or when the item belongs to another user. Before, such references were silently dropped at launch.
 - **Draft ownership** - Editing or deleting a draft campaign set now checks that it belongs to you. Before, another user could overwrite or delete its campaigns by id.

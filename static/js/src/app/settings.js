@@ -968,10 +968,10 @@ $(document).ready(function () {
     var ssoStatus = null;       // status string from the last load/save
     var ssoPreset = "generic";  // preset whose defaults the fields may still hold
     var SSO_PRESETS = {
-        entra:    { username_from_email: "local_part", allow_unverified_email: true },
-        keycloak: { username_from_email: "local_part", allow_unverified_email: false },
-        okta:     { username_from_email: "local_part", allow_unverified_email: false },
-        generic:  { username_from_email: "local_part", allow_unverified_email: false }
+        entra:    { allow_unverified_email: true },
+        keycloak: { allow_unverified_email: false },
+        okta:     { allow_unverified_email: false },
+        generic:  { allow_unverified_email: false }
     };
     var SSO_ISSUER_HINTS = {
         entra: "https://login.microsoftonline.com/<tenant-id>/v2.0",
@@ -991,7 +991,7 @@ $(document).ready(function () {
         ssoClientSecretTip: "Write-only: it is never shown again. Leave empty to keep the stored secret.",
         ssoRedirectTip: "Register this URL with your identity provider.",
         ssoGroupsClaimTip: "The token claim that lists the user's groups. Leave empty to use groups, which most providers send.",
-        ssoUsernameMapTip: "How the email from your provider maps to an existing Anglerphish username."
+        ssoUsernameMapTip: "How the email from your provider maps to an existing Anglerphish username. Case is ignored. Part before the @ drops the domain, so jane.doe@any-domain signs in as jane.doe. Pick full email if your provider has users from more than one domain."
     };
 
     // ssoTip returns a tooltip icon; its text is set after render with ssoSetTip.
@@ -1029,10 +1029,6 @@ $(document).ready(function () {
     function ssoApplyPreset(next) {
         var prev = SSO_PRESETS[ssoPreset] || SSO_PRESETS.generic;
         var def = SSO_PRESETS[next] || SSO_PRESETS.generic;
-        var $map = $("#ssoUsernameMap");
-        if ($map.val() === "" || $map.val() === prev.username_from_email) {
-            $map.val(def.username_from_email);
-        }
         var $unv = $("#ssoAllowUnverified");
         if ($unv.prop("checked") === prev.allow_unverified_email) {
             $unv.prop("checked", def.allow_unverified_email);

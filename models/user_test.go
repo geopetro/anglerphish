@@ -47,6 +47,40 @@ func (s *ModelsSuite) TestGetUserByUsernameWithNotExistingUser(c *check.C) {
 	c.Assert(u.Username, check.Equals, "")
 }
 
+func (s *ModelsSuite) putTestUser(c *check.C, username, apiKey string) User {
+	role, err := GetRoleBySlug(RoleAdmin)
+	c.Assert(err, check.Equals, nil)
+	u := User{Username: username, Hash: "123456", ApiKey: apiKey, Role: role, RoleID: role.ID}
+	c.Assert(PutUser(&u), check.Equals, nil)
+	return u
+}
+
+func (s *ModelsSuite) TestGetUserByUsernameFoldIgnoresCase(c *check.C) {
+	u, err := GetUserByUsernameFold("Admin")
+	c.Assert(err, check.Equals, nil)
+	c.Assert(u.Username, check.Equals, "admin")
+}
+
+func (s *ModelsSuite) TestGetUserByUsernameFoldPrefersExactMatch(c *check.C) {
+	s.putTestUser(c, "Jane.Doe", "fold-key-1")
+	lower := s.putTestUser(c, "jane.doe", "fold-key-2")
+	u, err := GetUserByUsernameFold("jane.doe")
+	c.Assert(err, check.Equals, nil)
+	c.Assert(u.Id, check.Equals, lower.Id)
+}
+
+func (s *ModelsSuite) TestGetUserByUsernameFoldAmbiguous(c *check.C) {
+	s.putTestUser(c, "Jane.Doe", "fold-key-1")
+	s.putTestUser(c, "jane.doe", "fold-key-2")
+	_, err := GetUserByUsernameFold("JANE.DOE")
+	c.Assert(err, check.Equals, gorm.ErrRecordNotFound)
+}
+
+func (s *ModelsSuite) TestGetUserByUsernameFoldNotFound(c *check.C) {
+	_, err := GetUserByUsernameFold("nobody")
+	c.Assert(err, check.Equals, gorm.ErrRecordNotFound)
+}
+
 func (s *ModelsSuite) TestPutUser(c *check.C) {
 	u, _ := GetUser(1)
 	u.Username = "admin_changed"

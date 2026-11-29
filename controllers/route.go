@@ -523,7 +523,7 @@ func (as *AdminServer) OIDCCallback(w http.ResponseWriter, r *http.Request) {
 		as.handleOIDCLoginFailure(w, r, "Access denied")
 		return
 	}
-	u, err := models.GetUserByUsername(username)
+	u, err := models.GetUserByUsernameFold(username)
 	if err != nil {
 		log.Warn("OIDC login for unprovisioned user")
 		as.handleOIDCLoginFailure(w, r, "Access denied")
