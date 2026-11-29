@@ -45,9 +45,28 @@ function query(endpoint, method, data, async) {
         contentType: "application/json",
         beforeSend: function (xhr) {
             xhr.setRequestHeader('Authorization', 'Bearer ' + user.api_key);
+            // Pins the request to the team this page was rendered for, not the session's current one.
+            var teamId = $('meta[name="team-id"]').attr('content');
+            if (teamId) {
+                xhr.setRequestHeader('X-Team-Id', teamId);
+            }
         }
     })
 }
+
+// Builders can prepare drafts but the server refuses every send, so the controls are removed
+function canSend() {
+    var role = $('meta[name="team-role"]').attr('content')
+    return role === 'operator' || role === 'admin'
+}
+window.canSend = canSend
+
+function hideForBuilders(selector) {
+    if (!canSend()) {
+        $(selector).remove()
+    }
+}
+window.hideForBuilders = hideForBuilders
 
 function escapeHtml(text) {
     return $("<div/>").text(text).html()
@@ -97,7 +116,48 @@ var capitalize = function (string) {
 /*
 Define our API Endpoints
 */
+// Warns at the top of an edit modal when running campaigns read the item live
+function showInUse(modal, kind, id) {
+    var $modal = $(modal)
+    var $body = $modal.find(".modal-body").first()
+    var target = kind + ":" + id
+    $modal.data("inUseFor", target)
+    $body.find(".in-use-warning").remove()
+    if (!id || id < 1) {
+        return
+    }
+    api.inUse(kind, id).done(function (resp) {
+        // The modal may have moved on to another item while this was loading
+        if ($modal.data("inUseFor") !== target) {
+            return
+        }
+        var cs = (resp && resp.campaigns) || []
+        if (!cs.length) {
+            return
+        }
+        var names = $.map(cs.slice(0, 5), function (c) {
+            return escapeHtml(c.name)
+        }).join(", ")
+        if (cs.length > 5) {
+            names += " and " + (cs.length - 5) + " more"
+        }
+        $body.find(".in-use-warning").remove()
+        $body.prepend('<div class="alert alert-warning in-use-warning">Used by ' + cs.length +
+            " running campaign" + (cs.length == 1 ? "" : "s") + ": " + names +
+            ". Changes apply to them immediately.</div>")
+    })
+}
+
+$(document).on("hidden.bs.modal", ".modal", function () {
+    $(this).removeData("inUseFor")
+    $(this).find(".in-use-warning").remove()
+})
+
 var api = {
+    // inUse() - Queries the API for GET /in_use
+    inUse: function (kind, id) {
+        return query("/in_use?kind=" + encodeURIComponent(kind) + "&id=" + encodeURIComponent(id), "GET", {}, true)
+    },
     // campaigns contains the endpoints for /campaigns
     campaigns: {
         // get() - Queries the API for GET /campaigns
@@ -115,6 +175,37 @@ var api = {
         // bulkDelete() - Deletes multiple campaigns at DELETE /campaigns
         bulkDelete: function (ids) {
             return query("/campaigns/", "DELETE", { ids: ids }, false)
+        }
+    },
+    // teamUsers() - Maps user ids to usernames for the active team
+    teamUsers: function () {
+        return query("/teams/active/users", "GET", {}, true)
+    },
+    // teams contains the endpoints for /teams
+    teams: {
+        get: function () {
+            return query("/teams/", "GET", {}, true)
+        },
+        post: function (team) {
+            return query("/teams/", "POST", team, true)
+        }
+    },
+    // teamId contains the endpoints for /teams/:id
+    teamId: {
+        get: function (id) {
+            return query("/teams/" + id, "GET", {}, true)
+        },
+        put: function (team) {
+            return query("/teams/" + team.id, "PUT", team, true)
+        },
+        delete: function (id) {
+            return query("/teams/" + id, "DELETE", {}, true)
+        },
+        putMember: function (id, userId, role) {
+            return query("/teams/" + id + "/members", "PUT", { user_id: userId, role: role }, true)
+        },
+        deleteMember: function (id, userId) {
+            return query("/teams/" + id + "/members/" + userId, "DELETE", {}, true)
         }
     },
     // campaignId contains the endpoints for /campaigns/:id
@@ -709,6 +800,25 @@ $(document).ready(function () {
             $this.addClass('active');
         }
     })
+    $("#team-switcher").on("click", "[data-team-id]", function (e) {
+        e.preventDefault();
+        if ($(this).parent().hasClass("active")) {
+            return;
+        }
+        $.ajax({
+            url: "/api/teams/active",
+            method: "POST",
+            contentType: "application/json",
+            data: JSON.stringify({ team_id: parseInt($(this).data("team-id"), 10) }),
+            beforeSend: function (xhr) {
+                xhr.setRequestHeader("Authorization", "Bearer " + user.api_key);
+            }
+        }).done(function () {
+            location.reload();
+        }).fail(function (xhr) {
+            alert((xhr.responseJSON && xhr.responseJSON.message) || "Could not switch workspace");
+        });
+    });
     $.fn.dataTable.moment('MMMM Do YYYY, h:mm:ss a');
     // Setup tooltips
     $('[data-toggle="tooltip"]').tooltip()
@@ -748,3 +858,45 @@ $(document).ready(function () {
         }, 0);
     });
 });
+
+// markDuplicateNames() - Sets dup_suffix on items that share a name with another item of the same list
+function markDuplicateNames(items, users) {
+    var counts = {}
+    items.forEach(function (item) {
+        counts[item.name] = (counts[item.name] || 0) + 1
+    })
+    items.forEach(function (item) {
+        item.dup_suffix = ""
+        if (counts[item.name] > 1) {
+            var who = users && users[item.created_by] ? users[item.created_by] : "deleted user"
+            item.dup_suffix = " (created by " + who + ")"
+        }
+    })
+    return items
+}
+window.markDuplicateNames = markDuplicateNames
+
+// pickerOption() - select2 template that shows the dup_suffix in muted text
+function pickerOption(state) {
+    if (!state.id) {
+        return state.text
+    }
+    var suffix = state.dup_suffix
+    if (suffix === undefined && state.element) {
+        suffix = $(state.element).attr("data-suffix")
+    }
+    var $el = $("<span></span>").text(state.text)
+    if (suffix) {
+        $el.append($("<span class='text-muted'></span>").text(suffix))
+    }
+    return $el
+}
+window.pickerOption = pickerOption
+
+// loadTeamUsers() - Resolves to the id to username map for the active team, empty on failure
+function loadTeamUsers() {
+    return new Promise(function (resolve) {
+        api.teamUsers().success(resolve).error(function () { resolve({}) })
+    })
+}
+window.loadTeamUsers = loadTeamUsers

@@ -15,6 +15,77 @@
     float: left;
 }
 
+/* Centered in the fixed navbar so it does not shift with the logo or team name */
+.team-switcher {
+    position: absolute;
+    left: 50%;
+    top: 8px;
+    transform: translateX(-50%);
+    z-index: 2;
+}
+
+.team-switcher-toggle {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 200px;
+    height: 34px;
+    padding: 0 12px;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 17px;
+    background: rgba(255, 255, 255, 0.06);
+    color: rgba(255, 255, 255, 0.9);
+    font-size: 13px;
+    font-weight: 600;
+    transition: background 0.15s, border-color 0.15s;
+}
+
+.team-switcher-toggle:hover,
+.team-switcher-toggle:focus,
+.team-switcher.open .team-switcher-toggle {
+    background: rgba(255, 255, 255, 0.12);
+    border-color: rgba(255, 255, 255, 0.35);
+    outline: none;
+}
+
+.team-switcher-toggle .fa {
+    opacity: 0.75;
+}
+
+.team-switcher-name {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: left;
+}
+
+.team-switcher .dropdown-menu {
+    left: 50%;
+    transform: translateX(-50%);
+    min-width: 200px;
+    max-height: 60vh;
+    overflow-y: auto;
+    margin-top: 6px;
+    padding: 6px 0;
+    border-radius: 8px;
+}
+
+.team-switcher .dropdown-menu > li > a {
+    padding: 7px 16px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.team-switcher .dropdown-menu > li > a .fa-check {
+    width: 20px;
+    visibility: hidden;
+}
+
+.team-switcher .dropdown-menu > li.active > a .fa-check {
+    visibility: visible;
+}
+
 #navbar-login {
     padding-top: 8px;
     padding-bottom: 0px;
@@ -1165,3 +1236,45 @@ table.dataTable {
 .sso-enable-row .checkbox { margin: 0; }
 .sso-last { margin-bottom: 0; }
 #ssoTestResult { margin-left: 8px; }
+
+.user-team-picker {
+    margin-bottom: 8px;
+}
+
+.user-team-picker .btn:disabled,
+.user-team-picker select:disabled {
+    cursor: not-allowed;
+}
+
+.user-team-box {
+    display: block;
+    width: auto !important;
+    max-width: 100%;
+}
+
+.user-team-tags {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 100%;
+    list-style: none;
+    margin: 0;
+    padding: 6px 8px !important;
+    height: auto !important;
+    min-height: 44px;
+    display: flex !important;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    overflow: visible;
+}
+
+.user-team-tags .select2-selection__choice {
+    float: none !important;
+    margin: 0 !important;
+    line-height: 1.6;
+}
+
+.user-team-empty {
+    padding: 6px 4px;
+    font-size: 13px;
+}

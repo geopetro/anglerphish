@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/PuerkitoBio/goquery"
 	"github.com/gophish/gophish/auth"
 	"github.com/gophish/gophish/crypto"
+	mid "github.com/gophish/gophish/middleware"
 	"github.com/gophish/gophish/middleware/ratelimit"
 	"github.com/gophish/gophish/models"
 )
@@ -269,6 +271,11 @@ func TestOIDCCallbackRateLimited(t *testing.T) {
 // getDashboardBody logs in as the given user and returns the body of GET /.
 func getDashboardBody(t *testing.T, ctx *testContext, username, password string) string {
 	t.Helper()
+	return getPageBody(t, ctx, "/", username, password)
+}
+
+func getPageBody(t *testing.T, ctx *testContext, path, username, password string) string {
+	t.Helper()
 	u, err := models.GetUserByUsername(username)
 	if err != nil {
 		t.Fatalf("error getting user %s: %v", username, err)
@@ -282,7 +289,7 @@ func getDashboardBody(t *testing.T, ctx *testContext, username, password string)
 	}}
 	resp := attemptLogin(t, ctx, noRedirect, username, password, "")
 	resp.Body.Close()
-	req, err := http.NewRequest("GET", fmt.Sprintf("%s/", ctx.adminServer.URL), nil)
+	req, err := http.NewRequest("GET", fmt.Sprintf("%s%s", ctx.adminServer.URL, path), nil)
 	if err != nil {
 		t.Fatalf("error creating dashboard request: %v", err)
 	}
@@ -318,6 +325,7 @@ func createBannerTestUser(t *testing.T) {
 	if err := models.PutUser(&u); err != nil {
 		t.Fatalf("error creating regular user: %v", err)
 	}
+	addToDefaultTeam(t, u.Id)
 }
 
 func TestEncryptionLockedBannerAdmin(t *testing.T) {
@@ -334,6 +342,20 @@ func TestEncryptionLockedBannerAdmin(t *testing.T) {
 	}
 	if strings.Contains(body, "contact an administrator") {
 		t.Fatal("admin should not see the non-admin notice")
+	}
+}
+
+func TestDashboardRendersActiveTeamId(t *testing.T) {
+	ctx := setupTest(t)
+	defer tearDown(t, ctx)
+	d, err := models.GetDefaultTeam()
+	if err != nil {
+		t.Fatalf("error getting default team: %v", err)
+	}
+	body := getDashboardBody(t, ctx, "admin", "gophish")
+	want := fmt.Sprintf(`<meta name="team-id" content="%d">`, d.Id)
+	if !strings.Contains(body, want) {
+		t.Fatalf("expected %s in dashboard", want)
 	}
 }
 
@@ -514,5 +536,198 @@ func TestPeoplePageRenders(t *testing.T) {
 	body, _ := io.ReadAll(resp.Body)
 	if !strings.Contains(string(body), "People") {
 		t.Fatal("expected People in page body")
+	}
+}
+
+func addToDefaultTeam(t *testing.T, uid int64) {
+	t.Helper()
+	dt, err := models.GetDefaultTeam()
+	if err != nil {
+		t.Fatalf("error getting default team: %v", err)
+	}
+	if err := models.PutTeamMember(&models.TeamMember{TeamId: dt.Id, UserId: uid, Role: models.TeamRoleOperator}); err != nil {
+		t.Fatalf("error adding user to default team: %v", err)
+	}
+}
+
+// loginBody logs in and returns the status and body of GET path.
+func loginBody(t *testing.T, ctx *testContext, username, password, path string) (int, string) {
+	t.Helper()
+	u, err := models.GetUserByUsername(username)
+	if err != nil {
+		t.Fatalf("error getting user %s: %v", username, err)
+	}
+	u.PasswordChangeRequired = false
+	if err := models.PutUser(&u); err != nil {
+		t.Fatalf("error updating user %s: %v", username, err)
+	}
+	noRedirect := &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	resp := attemptLogin(t, ctx, noRedirect, username, password, "")
+	resp.Body.Close()
+	req, _ := http.NewRequest("GET", ctx.adminServer.URL+path, nil)
+	for _, c := range resp.Cookies() {
+		req.AddCookie(c)
+	}
+	resp, err = noRedirect.Do(req)
+	if err != nil {
+		t.Fatalf("error requesting %s: %v", path, err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(body)
+}
+
+func TestNoTeamPage(t *testing.T) {
+	ctx := setupTest(t)
+	defer tearDown(t, ctx)
+	createBannerTestUser(t)
+	u, _ := models.GetUserByUsername("regular")
+	dt, err := models.GetDefaultTeam()
+	if err != nil {
+		t.Fatalf("error getting default team: %v", err)
+	}
+	if err := models.DeleteTeamMember(dt.Id, u.Id); err != nil {
+		t.Fatalf("error removing membership: %v", err)
+	}
+	code, body := loginBody(t, ctx, "regular", "gophish", "/")
+	if code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d", code)
+	}
+	if !strings.Contains(body, "You are not a member of any team yet. Ask an administrator to add you to one.") {
+		t.Fatal("expected the no team text")
+	}
+}
+
+func TestTeamSwitcherHidden(t *testing.T) {
+	ctx := setupTest(t)
+	defer tearDown(t, ctx)
+	createBannerTestUser(t)
+	code, body := loginBody(t, ctx, "regular", "gophish", "/")
+	if code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", code)
+	}
+	if strings.Contains(body, "team-switcher") {
+		t.Fatal("single team user must not see the switcher")
+	}
+}
+
+func TestTeamSwitcherShown(t *testing.T) {
+	ctx := setupTest(t)
+	defer tearDown(t, ctx)
+	createBannerTestUser(t)
+	u, _ := models.GetUserByUsername("regular")
+	team := models.Team{Name: "Second"}
+	if err := models.PostTeam(&team); err != nil {
+		t.Fatalf("error creating team: %v", err)
+	}
+	if err := models.PutTeamMember(&models.TeamMember{TeamId: team.Id, UserId: u.Id, Role: models.TeamRoleBuilder}); err != nil {
+		t.Fatalf("error adding member: %v", err)
+	}
+	code, body := loginBody(t, ctx, "regular", "gophish", "/")
+	if code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", code)
+	}
+	if !strings.Contains(body, `id="team-switcher"`) || !strings.Contains(body, "Second") {
+		t.Fatal("expected the switcher with both teams")
+	}
+}
+
+func TestUsersPageHasTeamsTab(t *testing.T) {
+	ctx := setupTest(t)
+	defer tearDown(t, ctx)
+	body := getPageBody(t, ctx, "/users", "admin", "gophish")
+	if !strings.Contains(body, `id="teams-tab"`) {
+		t.Fatal("expected the Teams tab on the users page")
+	}
+}
+
+func TestPagesRenderTeamRole(t *testing.T) {
+	ctx := setupTest(t)
+	defer tearDown(t, ctx)
+	createBannerTestUser(t)
+	u, _ := models.GetUserByUsername("regular")
+	dt, _ := models.GetDefaultTeam()
+	if err := models.PutTeamMember(&models.TeamMember{TeamId: dt.Id, UserId: u.Id, Role: models.TeamRoleBuilder}); err != nil {
+		t.Fatalf("error adding member: %v", err)
+	}
+	_, body := loginBody(t, ctx, "regular", "gophish", "/")
+	if !strings.Contains(body, `name="team-role" content="builder"`) {
+		t.Fatal("expected builder team-role meta tag")
+	}
+	if err := models.PutTeamMember(&models.TeamMember{TeamId: dt.Id, UserId: u.Id, Role: models.TeamRoleOperator}); err != nil {
+		t.Fatalf("error updating member: %v", err)
+	}
+	_, body = loginBody(t, ctx, "regular", "gophish", "/")
+	if !strings.Contains(body, `name="team-role" content="operator"`) {
+		t.Fatal("expected operator team-role meta tag")
+	}
+}
+
+func TestCampaignsPageForBuilder(t *testing.T) {
+	ctx := setupTest(t)
+	defer tearDown(t, ctx)
+	createBannerTestUser(t)
+	u, _ := models.GetUserByUsername("regular")
+	dt, _ := models.GetDefaultTeam()
+	if err := models.PutTeamMember(&models.TeamMember{TeamId: dt.Id, UserId: u.Id, Role: models.TeamRoleBuilder}); err != nil {
+		t.Fatalf("error adding member: %v", err)
+	}
+	code, body := loginBody(t, ctx, "regular", "gophish", "/campaigns")
+	if code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", code)
+	}
+	if !strings.Contains(body, `content="builder"`) {
+		t.Fatal("expected builder role on the campaigns page")
+	}
+}
+
+func TestTeamRoleFollowsSessionTeam(t *testing.T) {
+	ctx := setupTest(t)
+	defer tearDown(t, ctx)
+	createBannerTestUser(t)
+	u, _ := models.GetUserByUsername("regular")
+	a, _ := models.GetDefaultTeam()
+	b := models.Team{Name: "Second"}
+	if err := models.PostTeam(&b); err != nil {
+		t.Fatalf("error creating team: %v", err)
+	}
+	if err := models.PutTeamMember(&models.TeamMember{TeamId: a.Id, UserId: u.Id, Role: models.TeamRoleBuilder}); err != nil {
+		t.Fatalf("error adding member: %v", err)
+	}
+	if err := models.PutTeamMember(&models.TeamMember{TeamId: b.Id, UserId: u.Id, Role: models.TeamRoleOperator}); err != nil {
+		t.Fatalf("error adding member: %v", err)
+	}
+	u.PasswordChangeRequired = false
+	if err := models.PutUser(&u); err != nil {
+		t.Fatalf("error updating user: %v", err)
+	}
+	dashboard := func(teamId int64) string {
+		sreq, _ := http.NewRequest("GET", ctx.adminServer.URL, nil)
+		sw := httptest.NewRecorder()
+		s, _ := mid.Store.Get(sreq, "gophish")
+		s.Values["id"] = u.Id
+		s.Values["team_id"] = teamId
+		if err := s.Save(sreq, sw); err != nil {
+			t.Fatalf("error saving session: %v", err)
+		}
+		req, _ := http.NewRequest("GET", ctx.adminServer.URL+"/", nil)
+		for _, c := range sw.Result().Cookies() {
+			req.AddCookie(c)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("error requesting dashboard: %v", err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return string(body)
+	}
+	if body := dashboard(a.Id); !strings.Contains(body, `name="team-role" content="builder"`) {
+		t.Fatal("expected builder in the first workspace")
+	}
+	if body := dashboard(b.Id); !strings.Contains(body, `name="team-role" content="operator"`) {
+		t.Fatal("expected operator in the second workspace")
 	}
 }

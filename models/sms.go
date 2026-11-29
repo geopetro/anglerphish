@@ -11,7 +11,8 @@ import (
 // SMS contains the attributes needed to handle the sending of campaign SMS messages
 type SMS struct {
 	Id             int64     `json:"id" gorm:"column:id; primary_key:yes"`
-	UserId         int64     `json:"-" gorm:"column:user_id"`
+	UserId         int64     `json:"created_by" gorm:"column:user_id"`
+	TeamId         int64     `json:"-" gorm:"column:team_id"`
 	Name           string    `json:"name"`
 	Provider       string    `json:"provider"` // "twilio", "nexmo", etc.
 	From           string    `json:"from"`     // Sender phone number/ID
@@ -33,6 +34,9 @@ type NexmoConfig struct {
 // ErrFromNotSpecified is thrown when there is no "From" number
 // specified in the SMS configuration
 var ErrFromNotSpecified = errors.New("No From number specified")
+
+// ErrSMSNameInUse is returned when another SMS profile of the team has the name.
+var ErrSMSNameInUse = errors.New("SMS profile name already in use")
 
 // ErrProviderNotSpecified is thrown when there is no Provider specified
 // in the SMS configuration
@@ -85,10 +89,10 @@ func (s *SMS) Validate() error {
 	return nil
 }
 
-// GetSMSs returns the SMS profiles owned by the given user.
-func GetSMSs(uid int64) ([]SMS, error) {
+// GetSMSs returns the SMS profiles of the scope's team.
+func GetSMSs(sc Scope) ([]SMS, error) {
 	ss := []SMS{}
-	err := db.Where("user_id=?", uid).Find(&ss).Error
+	err := db.Where("team_id=?", sc.TeamId).Find(&ss).Error
 	if err != nil {
 		log.Error(err)
 		return ss, err
@@ -96,10 +100,10 @@ func GetSMSs(uid int64) ([]SMS, error) {
 	return ss, nil
 }
 
-// GetSMS returns the SMS profile, if it exists, specified by the given id and user_id.
-func GetSMS(id int64, uid int64) (SMS, error) {
+// GetSMS returns the SMS profile with the given id in the scope's team.
+func GetSMS(id int64, sc Scope) (SMS, error) {
 	s := SMS{}
-	err := db.Where("user_id=? and id=?", uid, id).Find(&s).Error
+	err := db.Where("team_id=? and id=?", sc.TeamId, id).Find(&s).Error
 	if err != nil {
 		log.Error(err)
 		return s, err
@@ -107,10 +111,10 @@ func GetSMS(id int64, uid int64) (SMS, error) {
 	return s, err
 }
 
-// GetSMSByName returns the SMS profile, if it exists, specified by the given name and user_id.
-func GetSMSByName(n string, uid int64) (SMS, error) {
+// GetSMSByName returns the SMS profile with the given name in the scope's team.
+func GetSMSByName(n string, sc Scope) (SMS, error) {
 	s := SMS{}
-	err := db.Where("user_id=? and name=?", uid, n).Find(&s).Error
+	err := db.Where("team_id=? and name=?", sc.TeamId, n).Find(&s).Error
 	if err != nil {
 		log.Error(err)
 		return s, err
@@ -120,9 +124,13 @@ func GetSMSByName(n string, uid int64) (SMS, error) {
 
 // PostSMS creates a new SMS profile in the database.
 func PostSMS(s *SMS) error {
+	s.Id = 0
 	err := s.Validate()
 	if err != nil {
 		log.Error(err)
+		return err
+	}
+	if err = checkNameFree("sms_profiles", s.Name, Scope{TeamId: s.TeamId}, 0, ErrSMSNameInUse); err != nil {
 		return err
 	}
 	// Insert into the DB
@@ -133,14 +141,20 @@ func PostSMS(s *SMS) error {
 	return err
 }
 
-// PutSMS edits an existing SMS profile in the database.
+// PutSMS edits an existing SMS profile of s.TeamId. The creator is kept.
 func PutSMS(s *SMS) error {
 	err := s.Validate()
 	if err != nil {
 		log.Error(err)
 		return err
 	}
-	err = db.Where("id=?", s.Id).Save(s).Error
+	if s.UserId, err = teamRowCreator("sms_profiles", s.Id, s.TeamId); err != nil {
+		return err
+	}
+	if err = checkNameFree("sms_profiles", s.Name, Scope{TeamId: s.TeamId}, s.Id, ErrSMSNameInUse); err != nil {
+		return err
+	}
+	err = db.Where("id=? AND team_id=?", s.Id, s.TeamId).Save(s).Error
 	if err != nil {
 		log.Error(err)
 	}
@@ -148,9 +162,8 @@ func PutSMS(s *SMS) error {
 }
 
 // DeleteSMS deletes an existing SMS profile in the database.
-// An error is returned if a SMS profile with the given user id and SMS id is not found.
-func DeleteSMS(id int64, uid int64) error {
-	err := db.Where("user_id=?", uid).Delete(SMS{Id: id}).Error
+func DeleteSMS(id int64, sc Scope) error {
+	err := db.Where("team_id=?", sc.TeamId).Delete(SMS{Id: id}).Error
 	if err != nil {
 		log.Error(err)
 	}
@@ -177,14 +190,14 @@ func (s SMS) MarshalJSON() ([]byte, error) {
 	return json.Marshal(p)
 }
 
-// FillStoredSecrets sets empty provider secrets from the user's own saved
+// FillStoredSecrets sets empty provider secrets from the team's saved
 // profile, matched by id and provider, since the form never receives them.
-func (s *SMS) FillStoredSecrets(uid int64) error {
+func (s *SMS) FillStoredSecrets(sc Scope) error {
 	if s.Id == 0 {
 		return nil
 	}
 	var rows []SMS
-	if err := db.Where("id=? AND user_id=?", s.Id, uid).Limit(1).Find(&rows).Error; err != nil {
+	if err := db.Where("id=? AND team_id=?", s.Id, sc.TeamId).Limit(1).Find(&rows).Error; err != nil {
 		return err
 	}
 	if len(rows) == 0 || rows[0].Provider != s.Provider {

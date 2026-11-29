@@ -27,6 +27,7 @@ type SMSRequest struct {
 	Tracker       string       `json:"tracker" gorm:"-"`
 	TrackingURL   string       `json:"tracking_url" gorm:"-"`
 	UserId        int64        `json:"-"`
+	TeamId        int64        `json:"-" gorm:"column:team_id"`
 	ErrorChan     chan (error) `json:"-" gorm:"-"`
 	RId           string       `json:"id"`
 	BaseRecipient
@@ -132,6 +133,7 @@ func (s *SMSRequest) GetSMSTo() (string, error) {
 
 // PostSMSRequest stores a SMSRequest in the database.
 func PostSMSRequest(s *SMSRequest) error {
+	s.Id = 0
 	// Generate an ID to be used in the underlying Result object
 	rid, err := generateResultId()
 	if err != nil {

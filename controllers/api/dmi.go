@@ -5,7 +5,6 @@ import (
 	"strconv"
 	"strings"
 
-	ctx "github.com/gophish/gophish/context"
 	"github.com/gophish/gophish/dmi"
 	log "github.com/gophish/gophish/logger"
 	"github.com/gophish/gophish/models"
@@ -34,10 +33,10 @@ type dmiSettingsRequest struct {
 	GoogleKey string `json:"google_key"`
 }
 
-// dmiProfile loads the profile named in the URL for the session user.
+// dmiProfile loads the profile named in the URL from the active team.
 func dmiProfile(w http.ResponseWriter, r *http.Request) (models.SMTP, bool) {
 	id, _ := strconv.ParseInt(mux.Vars(r)["id"], 0, 64)
-	s, err := models.GetSMTP(id, ctx.Get(r, "user_id").(int64))
+	s, err := models.GetSMTP(id, scopeFrom(r))
 	if err != nil {
 		JSONResponse(w, models.Response{Success: false, Message: "SMTP not found"}, http.StatusNotFound)
 		return s, false
@@ -86,7 +85,7 @@ func (as *Server) SendingProfileDMICertificate(w http.ResponseWriter, r *http.Re
 		w.Write([]byte(s.DMICertificate))
 		return
 	}
-	s, err := models.RegenerateDMICertificate(s.Id, s.UserId)
+	s, err := models.RegenerateDMICertificate(s.Id, scopeFrom(r))
 	if err != nil {
 		JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusBadRequest)
 		return
@@ -112,7 +111,7 @@ func (as *Server) SendingProfileDMITest(w http.ResponseWriter, r *http.Request) 
 		JSONResponse(w, models.Response{Success: false, Message: "Mailbox is required"}, http.StatusBadRequest)
 		return
 	}
-	if err := models.TestDMIConnection(s.Id, s.UserId, req.Mailbox); err != nil {
+	if err := models.TestDMIConnection(s.Id, scopeFrom(r), req.Mailbox); err != nil {
 		JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusOK)
 		return
 	}

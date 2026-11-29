@@ -38,7 +38,7 @@ func (s *ModelsSuite) TestSMTPSaveWhileLockedKeepsCiphertext(c *check.C) {
 	c.Assert(original, check.Matches, `^ENC:v1:.*`)
 	crypto.Unload()
 
-	smtp, err := GetSMTP(id, 1)
+	smtp, err := GetSMTP(id, s.scope())
 	c.Assert(err, check.IsNil)
 	c.Assert(smtp.Password, check.Equals, original)
 	smtp.Name = "renamed"
@@ -46,7 +46,7 @@ func (s *ModelsSuite) TestSMTPSaveWhileLockedKeepsCiphertext(c *check.C) {
 	c.Assert(rawSMTPPassword(c, id), check.Equals, original)
 
 	c.Assert(crypto.LoadKey(a, crypto.SourceSession), check.IsNil)
-	smtp, err = GetSMTP(id, 1)
+	smtp, err = GetSMTP(id, s.scope())
 	c.Assert(err, check.IsNil)
 	c.Assert(smtp.Password, check.Equals, "secret")
 }

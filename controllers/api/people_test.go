@@ -83,3 +83,46 @@ func TestPeopleTimelineReturnsJSON(t *testing.T) {
 		t.Fatalf("expected a JSON array: %v", err)
 	}
 }
+
+func TestPeopleScopedToTeam(t *testing.T) {
+	ctx := setupTest(t)
+	createTestData(t)
+	cs, err := models.GetCampaigns(ctx.scope)
+	if err != nil || len(cs) != 1 {
+		t.Fatalf("expected one Default campaign: %v", err)
+	}
+	if err := models.AddEvent(&models.Event{Email: "test1@example.com", Message: models.EventSent}, cs[0].Id); err != nil {
+		t.Fatal(err)
+	}
+	b := models.Team{Name: "B"}
+	if err := models.PostTeam(&b); err != nil {
+		t.Fatal(err)
+	}
+	people := func(teamId int64) map[string]bool {
+		r := httptest.NewRequest(http.MethodGet, "/api/people/", nil)
+		r.Header.Set("Authorization", fmt.Sprintf("Bearer %s", ctx.apiKey))
+		if teamId != 0 {
+			r.Header.Set("X-Team-Id", fmt.Sprint(teamId))
+		}
+		w := httptest.NewRecorder()
+		ctx.apiServer.ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+		}
+		stats := []models.PersonStats{}
+		if err := json.NewDecoder(w.Body).Decode(&stats); err != nil {
+			t.Fatal(err)
+		}
+		keys := map[string]bool{}
+		for _, p := range stats {
+			keys[p.Key] = true
+		}
+		return keys
+	}
+	if !people(0)["test1@example.com"] {
+		t.Fatal("the Default team should list its recipient")
+	}
+	if got := people(b.Id); len(got) != 0 {
+		t.Fatalf("team B must not see Default recipients, got %v", got)
+	}
+}

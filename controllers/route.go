@@ -204,6 +204,9 @@ type templateParams struct {
 	EncryptionLocked bool
 	// EncryptionSessionKey is true when the active key was supplied for this session only.
 	EncryptionSessionKey bool
+	Teams                []models.Team
+	ActiveTeam           models.Team
+	TeamRole             string
 }
 
 // newTemplateParams returns the default template parameters for a user and
@@ -212,6 +215,8 @@ func newTemplateParams(r *http.Request) templateParams {
 	user := ctx.Get(r, "user").(models.User)
 	session := ctx.Get(r, "session").(*sessions.Session)
 	modifySystem, _ := user.HasPermission(models.PermissionModifySystem)
+	teams, _ := models.AccessibleTeams(user)
+	active, role, _ := mid.ResolveTeam(r, user)
 	return templateParams{
 		Token:                csrf.Token(r),
 		User:                 user,
@@ -221,6 +226,9 @@ func newTemplateParams(r *http.Request) templateParams {
 		Version:              config.Version,
 		AnglerPhishVersion:   config.AnglerPhishVersion,
 		Flashes:              session.Flashes(),
+		Teams:                teams,
+		ActiveTeam:           active,
+		TeamRole:             role,
 	}
 }
 

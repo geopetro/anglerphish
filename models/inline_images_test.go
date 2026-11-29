@@ -151,6 +151,7 @@ func (s *ModelsSuite) TestMailLogGenerateEmbedsRemoteImages(c *check.C) {
 	template := Template{
 		Name:              "EmbedTemplate",
 		UserId:            1,
+		TeamId:            s.scope().TeamId,
 		Text:              "text",
 		HTML:              `<html><body><img src="` + srv.URL + `/logo.png"><p>{{.RId}}</p></body></html>`,
 		Subject:           "subject",
@@ -161,7 +162,7 @@ func (s *ModelsSuite) TestMailLogGenerateEmbedsRemoteImages(c *check.C) {
 	campaign := s.createCampaignDependencies(c)
 	campaign.URL = "http://phish.example.com"
 	campaign.Template = template
-	c.Assert(PostCampaign(&campaign, campaign.UserId), check.Equals, nil)
+	c.Assert(PostCampaign(&campaign, s.scope()), check.Equals, nil)
 
 	got := s.emailFromFirstMailLog(campaign, c)
 	c.Assert(strings.Contains(string(got.HTML), "cid:inline-image-1"), check.Equals, true)
@@ -178,6 +179,7 @@ func (s *ModelsSuite) TestMailLogGenerateLeavesRemoteImagesWhenDisabled(c *check
 	template := Template{
 		Name:              "NoEmbedTemplate",
 		UserId:            1,
+		TeamId:            s.scope().TeamId,
 		Text:              "text",
 		HTML:              `<html><body><img src="` + srv.URL + `/logo.png"><p>{{.RId}}</p></body></html>`,
 		Subject:           "subject",
@@ -188,7 +190,7 @@ func (s *ModelsSuite) TestMailLogGenerateLeavesRemoteImagesWhenDisabled(c *check
 	campaign := s.createCampaignDependencies(c)
 	campaign.URL = "http://phish.example.com"
 	campaign.Template = template
-	c.Assert(PostCampaign(&campaign, campaign.UserId), check.Equals, nil)
+	c.Assert(PostCampaign(&campaign, s.scope()), check.Equals, nil)
 
 	got := s.emailFromFirstMailLog(campaign, c)
 	c.Assert(strings.Contains(string(got.HTML), srv.URL), check.Equals, true)

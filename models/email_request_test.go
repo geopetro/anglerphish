@@ -223,6 +223,7 @@ func (s *ModelsSuite) TestPostSendTestEmailRequest(ch *check.C) {
 		Text:    "{{.Email}} - Text",
 		HTML:    "{{.Email}} - HTML",
 		UserId:  1,
+		TeamId:  s.scope().TeamId,
 	}
 	err := PostTemplate(&template)
 	ch.Assert(err, check.Equals, nil)
@@ -231,6 +232,7 @@ func (s *ModelsSuite) TestPostSendTestEmailRequest(ch *check.C) {
 		Name:   "Test Page",
 		HTML:   "test",
 		UserId: 1,
+		TeamId: s.scope().TeamId,
 	}
 	err = PostPage(&page)
 	ch.Assert(err, check.Equals, nil)

@@ -3,6 +3,7 @@ package models
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/rand"
 	"net/url"
 	"regexp"
@@ -19,6 +20,9 @@ import (
 type Campaign struct {
 	Id                 int64       `json:"id"`
 	UserId             int64       `json:"-"`
+	CreatedBy          int64       `json:"created_by" gorm:"-"`
+	LaunchedBy         int64       `json:"launched_by"`
+	TeamId             int64       `json:"-" gorm:"column:team_id"`
 	Name               string      `json:"name" sql:"not null"`
 	CreatedDate        time.Time   `json:"created_date"`
 	LaunchDate         time.Time   `json:"launch_date"`
@@ -57,6 +61,9 @@ type CampaignResults struct {
 	URLParam string   `json:"urlparam"`
 	Results  []Result `json:"results,omitempty"`
 	Events   []Event  `json:"timeline,omitempty"`
+
+	CreatedBy  int64 `json:"created_by" gorm:"column:user_id"`
+	LaunchedBy int64 `json:"launched_by"`
 }
 
 // CampaignSummaries is a struct representing the overview of campaigns
@@ -180,6 +187,39 @@ var ErrSMSNotSpecified = errors.New("No SMS sending profile specified")
 // ErrSMSTemplateNotSpecified indicates there was no SMS template given by the user
 var ErrSMSTemplateNotSpecified = errors.New("No SMS template specified")
 
+// ErrIDRequired indicates a template, page, profile or group was given with neither an id nor a name
+var ErrIDRequired = errors.New("Select templates, pages, sending profiles and groups by id, or by a name that only one of your items has.")
+
+// ErrAmbiguousName indicates a name given without an id matches more than one item
+var ErrAmbiguousName = errors.New("More than one item has this name. Select it by id instead.")
+
+// resolveRefID returns the id to use for a reference. The id wins. Without one,
+// a name is accepted for API scripts when exactly one of the team's items has it.
+func resolveRefID(tx *gorm.DB, table string, id int64, name string, sc Scope, notFound error) (int64, error) {
+	if id != 0 {
+		return id, nil
+	}
+	if name == "" {
+		return 0, ErrIDRequired
+	}
+	var ids []int64
+	if err := tx.Table(table).Where("name = ? AND team_id = ?", name, sc.TeamId).Pluck("id", &ids).Error; err != nil {
+		return 0, err
+	}
+	switch len(ids) {
+	case 0:
+		return 0, notFound
+	case 1:
+		return ids[0], nil
+	}
+	return 0, ErrAmbiguousName
+}
+
+// ResolveRefID is resolveRefID outside a transaction.
+func ResolveRefID(table string, id int64, name string, sc Scope, notFound error) (int64, error) {
+	return resolveRefID(db, table, id, name, sc, notFound)
+}
+
 // ErrTemplateNotFound indicates the template specified does not exist in the database
 var ErrTemplateNotFound = errors.New("Template not found")
 
@@ -282,11 +322,11 @@ func (c *Campaign) Validate() error {
 // validateEmail validates an email campaign
 func (c *Campaign) validateEmail() error {
 	switch {
-	case c.Template.Name == "":
+	case c.Template.Name == "" && c.Template.Id == 0:
 		return ErrTemplateNotSpecified
-	case c.Page.Name == "":
+	case c.Page.Name == "" && c.Page.Id == 0:
 		return ErrPageNotSpecified
-	case c.SMTP.Name == "":
+	case c.SMTP.Name == "" && c.SMTP.Id == 0:
 		return ErrSMTPNotSpecified
 	}
 	return nil
@@ -295,11 +335,11 @@ func (c *Campaign) validateEmail() error {
 // validateSMS validates an SMS campaign
 func (c *Campaign) validateSMS() error {
 	switch {
-	case c.SMSTemplate.Name == "":
+	case c.SMSTemplate.Name == "" && c.SMSTemplate.Id == 0:
 		return ErrSMSTemplateNotSpecified
-	case c.Page.Name == "":
+	case c.Page.Name == "" && c.Page.Id == 0:
 		return ErrPageNotSpecified
-	case c.SMS.Name == "":
+	case c.SMS.Name == "" && c.SMS.Id == 0:
 		return ErrSMSNotSpecified
 	}
 	return nil
@@ -307,7 +347,7 @@ func (c *Campaign) validateSMS() error {
 
 // validateGeneric validates a generic campaign (landing page only, no email/SMS)
 func (c *Campaign) validateGeneric() error {
-	if c.Page.Name == "" {
+	if c.Page.Name == "" && c.Page.Id == 0 {
 		return ErrPageNotSpecified
 	}
 	return nil
@@ -357,6 +397,7 @@ func AddEvent(e *Event, campaignID int64) error {
 // an error is returned. Otherwise, the attribute name is set to [Deleted],
 // indicating the user deleted the attribute (template, smtp, etc.)
 func (c *Campaign) getDetails() error {
+	c.CreatedBy = c.UserId
 	err := db.Model(c).Related(&c.Results).Error
 	if err != nil {
 		log.Warnf("%s: results not found for campaign", err)
@@ -432,6 +473,7 @@ func (c *Campaign) getDetails() error {
 // getCampaignSummary loads only id+name for template/page/smtp without fetching
 // Results or Events. Used when displaying campaigns inside a campaign set view.
 func (c *Campaign) getCampaignSummary() error {
+	c.CreatedBy = c.UserId
 	if c.Type != "generic" && c.TemplateId != 0 {
 		if err := db.Table("templates").Select("id, name").Where("id = ?", c.TemplateId).First(&c.Template).Error; err != nil && err != gorm.ErrRecordNotFound {
 			return err
@@ -707,10 +749,10 @@ func getCampaignStats(cid int64) (CampaignStats, error) {
 	return s, nil
 }
 
-// GetCampaigns returns the campaigns owned by the given user.
-func GetCampaigns(uid int64) ([]Campaign, error) {
+// GetCampaigns returns the campaigns of the scope's team.
+func GetCampaigns(sc Scope) ([]Campaign, error) {
 	cs := []Campaign{}
-	err := db.Model(&User{Id: uid}).Related(&cs).Error
+	err := db.Where("team_id = ?", sc.TeamId).Find(&cs).Error
 	if err != nil {
 		log.Error(err)
 	}
@@ -724,12 +766,12 @@ func GetCampaigns(uid int64) ([]Campaign, error) {
 }
 
 // GetCampaignSummaries gets the summary objects for all the campaigns
-// owned by the current user
-func GetCampaignSummaries(uid int64) (CampaignSummaries, error) {
+// of the scope's team
+func GetCampaignSummaries(sc Scope) (CampaignSummaries, error) {
 	overview := CampaignSummaries{}
 	cs := []CampaignSummary{}
 	// Get the basic campaign information
-	query := db.Table("campaigns").Where("user_id = ?", uid)
+	query := db.Table("campaigns").Where("team_id = ?", sc.TeamId)
 	query = query.Select("id, name, created_date, launch_date, send_by_date, completed_date, status, type")
 	err := query.Scan(&cs).Error
 	if err != nil {
@@ -750,9 +792,9 @@ func GetCampaignSummaries(uid int64) (CampaignSummaries, error) {
 }
 
 // GetCampaignSummary gets the summary object for a campaign specified by the campaign ID
-func GetCampaignSummary(id int64, uid int64) (CampaignSummary, error) {
+func GetCampaignSummary(id int64, sc Scope) (CampaignSummary, error) {
 	cs := CampaignSummary{}
-	query := db.Table("campaigns").Where("user_id = ? AND id = ?", uid, id)
+	query := db.Table("campaigns").Where("team_id = ? AND id = ?", sc.TeamId, id)
 	query = query.Select("id, name, created_date, launch_date, send_by_date, completed_date, status, type")
 	err := query.Scan(&cs).Error
 	if err != nil {
@@ -775,9 +817,9 @@ func GetCampaignSummary(id int64, uid int64) (CampaignSummary, error) {
 // This should only ever be used if you specifically want this lightweight
 // context, since it returns a non-standard campaign object.
 // ref: #1726
-func GetCampaignMailContext(id int64, uid int64) (Campaign, error) {
+func GetCampaignMailContext(id int64, sc Scope) (Campaign, error) {
 	c := Campaign{}
-	err := db.Where("id = ?", id).Where("user_id = ?", uid).Find(&c).Error
+	err := db.Where("id = ?", id).Where("team_id = ?", sc.TeamId).Find(&c).Error
 	if err != nil {
 		return c, err
 	}
@@ -812,9 +854,9 @@ func GetCampaignMailContext(id int64, uid int64) (Campaign, error) {
 //
 // This should only ever be used if you specifically want this lightweight
 // context, since it returns a non-standard campaign object.
-func GetCampaignSMSContext(id int64, uid int64) (Campaign, error) {
+func GetCampaignSMSContext(id int64, sc Scope) (Campaign, error) {
 	c := Campaign{}
-	err := db.Where("id = ?", id).Where("user_id = ?", uid).Find(&c).Error
+	err := db.Where("id = ?", id).Where("team_id = ?", sc.TeamId).Find(&c).Error
 	if err != nil {
 		return c, err
 	}
@@ -835,10 +877,10 @@ func GetCampaignSMSContext(id int64, uid int64) (Campaign, error) {
 	return c, nil
 }
 
-// GetCampaign returns the campaign, if it exists, specified by the given id and user_id.
-func GetCampaign(id int64, uid int64) (Campaign, error) {
+// GetCampaign returns the campaign with the given id in the scope's team.
+func GetCampaign(id int64, sc Scope) (Campaign, error) {
 	c := Campaign{}
-	err := db.Where("id = ?", id).Where("user_id = ?", uid).Find(&c).Error
+	err := db.Where("id = ?", id).Where("team_id = ?", sc.TeamId).Find(&c).Error
 	if err != nil {
 		log.Errorf("%s: campaign not found", err)
 		return c, err
@@ -848,9 +890,9 @@ func GetCampaign(id int64, uid int64) (Campaign, error) {
 }
 
 // GetCampaignResults returns just the campaign results for the given campaign
-func GetCampaignResults(id int64, uid int64) (CampaignResults, error) {
+func GetCampaignResults(id int64, sc Scope) (CampaignResults, error) {
 	cr := CampaignResults{}
-	err := db.Table("campaigns").Where("id=? and user_id=?", id, uid).Find(&cr).Error
+	err := db.Table("campaigns").Where("id=? and team_id=?", id, sc.TeamId).Find(&cr).Error
 	if err != nil {
 		log.WithFields(logrus.Fields{
 			"campaign_id": id,
@@ -858,7 +900,7 @@ func GetCampaignResults(id int64, uid int64) (CampaignResults, error) {
 		}).Error(err)
 		return cr, err
 	}
-	err = db.Table("results").Where("campaign_id=? and user_id=?", cr.Id, uid).Find(&cr.Results).Error
+	err = db.Table("results").Where("campaign_id=? and team_id=?", cr.Id, sc.TeamId).Find(&cr.Results).Error
 	if err != nil {
 		log.Errorf("%s: results not found for campaign", err)
 		return cr, err
@@ -890,8 +932,9 @@ func GetQueuedCampaigns(t time.Time) ([]Campaign, error) {
 }
 
 // PostCampaign inserts a campaign and all associated records into the database.
-func PostCampaign(c *Campaign, uid int64) error {
+func PostCampaign(c *Campaign, sc Scope) error {
 	var err error
+	c.Id = 0
 
 	// Set the campaign type if not specified
 	if c.Type == "" {
@@ -907,7 +950,9 @@ func PostCampaign(c *Campaign, uid int64) error {
 	}
 
 	// Fill in the details
-	c.UserId = uid
+	c.TeamId = sc.TeamId
+	c.UserId = sc.UserId
+	c.LaunchedBy = sc.UserId
 	c.CreatedDate = time.Now().UTC()
 	c.CompletedDate = time.Time{}
 	c.Status = CampaignQueued
@@ -925,7 +970,7 @@ func PostCampaign(c *Campaign, uid int64) error {
 
 	// Handle generic campaigns separately - they don't need groups
 	if c.Type == "generic" {
-		return postGenericCampaign(c, uid)
+		return postGenericCampaign(c, sc)
 	}
 
 	// Check to make sure all the groups already exist
@@ -933,10 +978,13 @@ func PostCampaign(c *Campaign, uid int64) error {
 	// duplicates is ok for now), so we'll do that here to save a loop.
 	totalRecipients := 0
 	for i, g := range c.Groups {
-		c.Groups[i], err = GetGroupByName(g.Name, uid)
+		if g.Id, err = resolveRefID(db, "groups", g.Id, g.Name, sc, ErrGroupNotFound); err != nil {
+			return err
+		}
+		c.Groups[i], err = GetGroup(g.Id, sc)
 		if err == gorm.ErrRecordNotFound {
 			log.WithFields(logrus.Fields{
-				"group": g.Name,
+				"group": g.Id,
 			}).Error("Group does not exist")
 			return ErrGroupNotFound
 		} else if err != nil {
@@ -954,10 +1002,13 @@ func PostCampaign(c *Campaign, uid int64) error {
 	}
 
 	// Check to make sure the page exists
-	p, err := GetPageByName(c.Page.Name, uid)
+	if c.Page.Id, err = resolveRefID(db, "pages", c.Page.Id, c.Page.Name, sc, ErrPageNotFound); err != nil {
+		return err
+	}
+	p, err := GetPage(c.Page.Id, sc)
 	if err == gorm.ErrRecordNotFound {
 		log.WithFields(logrus.Fields{
-			"page": c.Page.Name,
+			"page": c.Page.Id,
 		}).Error("Page does not exist")
 		return ErrPageNotFound
 	} else if err != nil {
@@ -971,10 +1022,13 @@ func PostCampaign(c *Campaign, uid int64) error {
 	switch c.Type {
 	case "sms":
 		// Check to make sure the SMS template exists
-		st, err := GetSMSTemplateByName(c.SMSTemplate.Name, uid)
+		if c.SMSTemplate.Id, err = resolveRefID(db, "sms_templates", c.SMSTemplate.Id, c.SMSTemplate.Name, sc, ErrSMSTemplateNotFound); err != nil {
+			return err
+		}
+		st, err := GetSMSTemplate(c.SMSTemplate.Id, sc)
 		if err == gorm.ErrRecordNotFound {
 			log.WithFields(logrus.Fields{
-				"sms_template": c.SMSTemplate.Name,
+				"sms_template": c.SMSTemplate.Id,
 			}).Error("SMS template does not exist")
 			return ErrSMSTemplateNotFound
 		} else if err != nil {
@@ -985,10 +1039,13 @@ func PostCampaign(c *Campaign, uid int64) error {
 		c.SMSTemplateId = st.Id
 
 		// Check to make sure the SMS sending profile exists
-		s, err := GetSMSByName(c.SMS.Name, uid)
+		if c.SMS.Id, err = resolveRefID(db, "sms_profiles", c.SMS.Id, c.SMS.Name, sc, ErrSMSNotFound); err != nil {
+			return err
+		}
+		s, err := GetSMS(c.SMS.Id, sc)
 		if err == gorm.ErrRecordNotFound {
 			log.WithFields(logrus.Fields{
-				"sms": c.SMS.Name,
+				"sms": c.SMS.Id,
 			}).Error("SMS sending profile does not exist")
 			return ErrSMSNotFound
 		} else if err != nil {
@@ -999,10 +1056,13 @@ func PostCampaign(c *Campaign, uid int64) error {
 		c.SMSId = s.Id
 	default: // Default to email campaign setup
 		// Check to make sure the template exists
-		t, err := GetTemplateByName(c.Template.Name, uid)
+		if c.Template.Id, err = resolveRefID(db, "templates", c.Template.Id, c.Template.Name, sc, ErrTemplateNotFound); err != nil {
+			return err
+		}
+		t, err := GetTemplate(c.Template.Id, sc)
 		if err == gorm.ErrRecordNotFound {
 			log.WithFields(logrus.Fields{
-				"template": c.Template.Name,
+				"template": c.Template.Id,
 			}).Error("Template does not exist")
 			return ErrTemplateNotFound
 		} else if err != nil {
@@ -1013,10 +1073,13 @@ func PostCampaign(c *Campaign, uid int64) error {
 		c.TemplateId = t.Id
 
 		// Check to make sure the sending profile exists
-		s, err := GetSMTPByName(c.SMTP.Name, uid)
+		if c.SMTP.Id, err = resolveRefID(db, "smtp", c.SMTP.Id, c.SMTP.Name, sc, ErrSMTPNotFound); err != nil {
+			return err
+		}
+		s, err := GetSMTP(c.SMTP.Id, sc)
 		if err == gorm.ErrRecordNotFound {
 			log.WithFields(logrus.Fields{
-				"smtp": c.SMTP.Name,
+				"smtp": c.SMTP.Id,
 			}).Error("Sending profile does not exist")
 			return ErrSMTPNotFound
 		} else if err != nil {
@@ -1030,6 +1093,10 @@ func PostCampaign(c *Campaign, uid int64) error {
 	// Insert into the DB
 	err = db.Save(c).Error
 	if err != nil {
+		log.Error(err)
+		return err
+	}
+	if err = saveCampaignGroups(db, c.Id, c.Groups); err != nil {
 		log.Error(err)
 		return err
 	}
@@ -1087,6 +1154,7 @@ func PostCampaign(c *Campaign, uid int64) error {
 			Status:       StatusScheduled,
 			CampaignId:   c.Id,
 			UserId:       c.UserId,
+			TeamId:       c.TeamId,
 			SendDate:     sendDate,
 			Reported:     false,
 			ModifiedDate: c.CreatedDate,
@@ -1121,6 +1189,7 @@ func PostCampaign(c *Campaign, uid int64) error {
 			// Create SMS log entry
 			s := &SMSLog{
 				UserId:     c.UserId,
+				TeamId:     c.TeamId,
 				CampaignId: c.Id,
 				RId:        r.RId,
 				SendDate:   sendDate,
@@ -1138,6 +1207,7 @@ func PostCampaign(c *Campaign, uid int64) error {
 			// Create mail log entry
 			m := &MailLog{
 				UserId:     c.UserId,
+				TeamId:     c.TeamId,
 				CampaignId: c.Id,
 				RId:        r.RId,
 				SendDate:   sendDate,
@@ -1160,7 +1230,7 @@ func PostCampaign(c *Campaign, uid int64) error {
 // postGenericCampaign handles the creation of a generic campaign.
 // Generic campaigns don't require groups, templates, or sending profiles.
 // They only need a landing page and create a single anonymous Result for tracking.
-func postGenericCampaign(c *Campaign, uid int64) error {
+func postGenericCampaign(c *Campaign, sc Scope) error {
 	// Validate the campaign
 	err := c.Validate()
 	if err != nil {
@@ -1168,10 +1238,13 @@ func postGenericCampaign(c *Campaign, uid int64) error {
 	}
 
 	// Check to make sure the page exists
-	p, err := GetPageByName(c.Page.Name, uid)
+	if c.Page.Id, err = resolveRefID(db, "pages", c.Page.Id, c.Page.Name, sc, ErrPageNotFound); err != nil {
+		return err
+	}
+	p, err := GetPage(c.Page.Id, sc)
 	if err == gorm.ErrRecordNotFound {
 		log.WithFields(logrus.Fields{
-			"page": c.Page.Name,
+			"page": c.Page.Id,
 		}).Error("Page does not exist")
 		return ErrPageNotFound
 	} else if err != nil {
@@ -1204,6 +1277,7 @@ func postGenericCampaign(c *Campaign, uid int64) error {
 		Status:       StatusSending,
 		CampaignId:   c.Id,
 		UserId:       c.UserId,
+		TeamId:       c.TeamId,
 		SendDate:     c.CreatedDate,
 		Reported:     false,
 		ModifiedDate: c.CreatedDate,
@@ -1241,9 +1315,9 @@ func postGenericCampaign(c *Campaign, uid int64) error {
 // GenerateCampaignLink creates a new tracking link (Result) for a generic campaign.
 // This allows users to generate additional unique URLs on demand.
 // If customName is provided, it will be used as the link name; otherwise auto-generates (Link 1, Link 2, etc.)
-func GenerateCampaignLink(campaignId int64, uid int64, customName string) (*Result, error) {
+func GenerateCampaignLink(campaignId int64, sc Scope, customName string) (*Result, error) {
 	// Get the campaign
-	c, err := GetCampaign(campaignId, uid)
+	c, err := GetCampaign(campaignId, sc)
 	if err != nil {
 		return nil, err
 	}
@@ -1295,7 +1369,8 @@ func GenerateCampaignLink(campaignId int64, uid int64, customName string) (*Resu
 		},
 		Status:       StatusSending,
 		CampaignId:   campaignId,
-		UserId:       uid,
+		UserId:       c.UserId,
+		TeamId:       c.TeamId,
 		SendDate:     time.Now().UTC(),
 		Reported:     false,
 		ModifiedDate: time.Now().UTC(),
@@ -1338,11 +1413,41 @@ func GenerateCampaignLink(campaignId int64, uid int64, customName string) (*Resu
 	return r, nil
 }
 
+// saveCampaignGroups records the groups a campaign was created with, so it can be copied later.
+func saveCampaignGroups(tx *gorm.DB, cid int64, groups []Group) error {
+	seen := map[int64]bool{}
+	for _, g := range groups {
+		if seen[g.Id] {
+			continue
+		}
+		seen[g.Id] = true
+		if err := tx.Exec("INSERT INTO campaign_groups (campaign_id, group_id) VALUES (?, ?)", cid, g.Id).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// GetCampaignGroups returns the id and name of the groups a campaign was
+// created with that still exist in the scope's team.
+func GetCampaignGroups(cid int64, sc Scope) ([]Group, error) {
+	gs := []Group{}
+	err := db.Table("groups").Select("groups.id, groups.name").
+		Joins("JOIN campaign_groups cg ON cg.group_id = groups.id").
+		Where("cg.campaign_id = ? AND groups.team_id = ?", cid, sc.TeamId).
+		Scan(&gs).Error
+	return gs, err
+}
+
 // DeleteCampaign deletes the specified campaign
 func DeleteCampaign(id int64) error {
 	log.WithFields(logrus.Fields{
 		"campaign_id": id,
 	}).Info("Deleting campaign")
+	if err := db.Exec("DELETE FROM campaign_groups WHERE campaign_id = ?", id).Error; err != nil {
+		log.Error(err)
+		return err
+	}
 	// Delete all the campaign results
 	err := db.Where("campaign_id=?", id).Delete(&Result{}).Error
 	if err != nil {
@@ -1372,27 +1477,25 @@ func DeleteCampaign(id int64) error {
 	return err
 }
 
-// DeleteCampaigns deletes multiple campaigns by their IDs for a specific user.
-// It verifies ownership of each campaign before deletion.
-func DeleteCampaigns(ids []int64, uid int64) (int, error) {
+// DeleteCampaigns deletes multiple campaigns of the scope's team by their IDs.
+func DeleteCampaigns(ids []int64, sc Scope) (int, error) {
 	if len(ids) == 0 {
 		return 0, nil
 	}
 
 	log.WithFields(logrus.Fields{
 		"campaign_ids": ids,
-		"user_id":      uid,
+		"team_id":      sc.TeamId,
 	}).Info("Bulk deleting campaigns")
 
-	// Verify that all campaigns belong to the user
 	var campaigns []Campaign
-	err := db.Where("id IN (?) AND user_id = ?", ids, uid).Find(&campaigns).Error
+	err := db.Where("id IN (?) AND team_id = ?", ids, sc.TeamId).Find(&campaigns).Error
 	if err != nil {
 		log.Error(err)
 		return 0, err
 	}
 
-	// Get the IDs of campaigns that actually belong to this user
+	// Get the IDs of campaigns that actually belong to this team
 	validIds := make([]int64, 0, len(campaigns))
 	for _, c := range campaigns {
 		validIds = append(validIds, c.Id)
@@ -1453,11 +1556,11 @@ func DeleteCampaigns(ids []int64, uid int64) (int, error) {
 
 // CompleteCampaign effectively "ends" a campaign.
 // Any future emails clicked will return a simple "404" page.
-func CompleteCampaign(id int64, uid int64) error {
+func CompleteCampaign(id int64, sc Scope) error {
 	log.WithFields(logrus.Fields{
 		"campaign_id": id,
 	}).Info("Marking campaign as complete")
-	c, err := GetCampaign(id, uid)
+	c, err := GetCampaign(id, sc)
 	if err != nil {
 		return err
 	}
@@ -1481,7 +1584,7 @@ func CompleteCampaign(id int64, uid int64) error {
 	// Mark the campaign as complete
 	c.CompletedDate = time.Now().UTC()
 	c.Status = CampaignComplete
-	err = db.Model(&Campaign{}).Where("id=? and user_id=?", id, uid).
+	err = db.Model(&Campaign{}).Where("id=? and team_id=?", id, sc.TeamId).
 		Select([]string{"completed_date", "status"}).UpdateColumns(&c).Error
 	if err != nil {
 		log.Error(err)
@@ -1499,9 +1602,9 @@ type ReplyRecord struct {
 	Message      *MessageContent `json:"message,omitempty"`
 }
 
-// GetReplies returns reply events across the user's campaigns, most recent
+// GetReplies returns reply events across the team's campaigns, most recent
 // first. A campaignId above zero narrows to a single campaign.
-func GetReplies(userId int64, campaignId int64, limit int) ([]ReplyRecord, error) {
+func GetReplies(sc Scope, campaignId int64, limit int) ([]ReplyRecord, error) {
 	replies := []ReplyRecord{}
 
 	// Load through the Event model rather than scanning into an anonymous
@@ -1512,7 +1615,7 @@ func GetReplies(userId int64, campaignId int64, limit int) ([]ReplyRecord, error
 	query := db.Table("events").
 		Select("events.*").
 		Joins("JOIN campaigns ON campaigns.id = events.campaign_id").
-		Where("campaigns.user_id = ? AND events.message = ?", userId, EventReplied)
+		Where("campaigns.team_id = ? AND events.message = ?", sc.TeamId, EventReplied)
 
 	if campaignId > 0 {
 		query = query.Where("events.campaign_id = ?", campaignId)
@@ -1577,4 +1680,37 @@ func campaignNamesForEvents(events []Event) (map[int64]string, error) {
 		names[r.Id] = r.Name
 	}
 	return names, nil
+}
+
+// CampaignRef identifies a campaign in an in-use listing.
+type CampaignRef struct {
+	Id   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+var inUseColumns = map[string]string{
+	"page":         "page_id",
+	"template":     "template_id",
+	"sms_template": "sms_template_id",
+	"smtp":         "smtp_id",
+	"sms":          "sms_id",
+}
+
+// RunningCampaignsUsing lists the workspace's unfinished campaigns that read the given item live.
+func RunningCampaignsUsing(kind string, id int64, s Scope) ([]CampaignRef, error) {
+	col, ok := inUseColumns[kind]
+	if !ok {
+		return nil, fmt.Errorf("unknown kind %q", kind)
+	}
+	cond := "campaigns." + col + " = ?"
+	args := []interface{}{s.TeamId, CampaignComplete, id}
+	if kind == "sms" {
+		cond = "(" + cond + " OR campaigns.page_id IN (SELECT id FROM pages WHERE mfa_sms_profile_id = ?))"
+		args = append(args, id)
+	}
+	refs := []CampaignRef{}
+	err := db.Table("campaigns").Select("DISTINCT campaigns.id, campaigns.name").
+		Where("campaigns.team_id = ? AND campaigns.status <> ? AND "+cond, args...).
+		Order("campaigns.name, campaigns.id").Scan(&refs).Error
+	return refs, err
 }

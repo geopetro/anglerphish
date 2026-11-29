@@ -38,7 +38,7 @@ func (s *ModelsSuite) TestVerifyKeyWithoutCheckValueUsesData(c *check.C) {
 	defer crypto.Unload()
 	a, b := s.newTestKey(c), s.newTestKey(c)
 	c.Assert(crypto.LoadKey(a, crypto.SourceSession), check.IsNil)
-	c.Assert(PostSMTP(&SMTP{Name: "e", Host: "1.1.1.1:25", FromAddress: "foo@example.com", Password: "p", UserId: 1}), check.IsNil)
+	c.Assert(PostSMTP(&SMTP{Name: "e", Host: "1.1.1.1:25", FromAddress: "foo@example.com", Password: "p", UserId: 1, TeamId: s.scope().TeamId}), check.IsNil)
 	crypto.Unload()
 	ok, err := verifyKey(a)
 	c.Assert(err, check.IsNil)
@@ -57,9 +57,9 @@ func (s *ModelsSuite) TestVerifyKeyEmptyDatabase(c *check.C) {
 func (s *ModelsSuite) TestEncryptionReportCounts(c *check.C) {
 	defer crypto.Unload()
 	c.Assert(crypto.LoadKey(s.newTestKey(c), crypto.SourceSession), check.IsNil)
-	c.Assert(PostSMTP(&SMTP{Name: "e", Host: "1.1.1.1:25", FromAddress: "foo@example.com", Password: "p", UserId: 1}), check.IsNil)
+	c.Assert(PostSMTP(&SMTP{Name: "e", Host: "1.1.1.1:25", FromAddress: "foo@example.com", Password: "p", UserId: 1, TeamId: s.scope().TeamId}), check.IsNil)
 	crypto.Unload()
-	c.Assert(PostSMTP(&SMTP{Name: "p", Host: "1.1.1.1:25", FromAddress: "foo@example.com", Password: "q", UserId: 1}), check.IsNil)
+	c.Assert(PostSMTP(&SMTP{Name: "p", Host: "1.1.1.1:25", FromAddress: "foo@example.com", Password: "q", UserId: 1, TeamId: s.scope().TeamId}), check.IsNil)
 	r, err := GetEncryptionReport()
 	c.Assert(err, check.IsNil)
 	c.Assert(r.SMTPPasswords.Encrypted, check.Equals, 1)
@@ -73,7 +73,7 @@ func (s *ModelsSuite) TestEncryptionReportCounts(c *check.C) {
 }
 
 func (s *ModelsSuite) postTestSMTP(c *check.C, password string) int64 {
-	smtp := SMTP{Name: "smtp-" + password, Host: "1.1.1.1:25", FromAddress: "foo@example.com", Password: password, UserId: 1}
+	smtp := SMTP{Name: "smtp-" + password, Host: "1.1.1.1:25", FromAddress: "foo@example.com", Password: password, UserId: 1, TeamId: s.scope().TeamId}
 	c.Assert(PostSMTP(&smtp), check.IsNil)
 	return smtp.Id
 }
@@ -273,7 +273,7 @@ func (s *ModelsSuite) TestUnlock(c *check.C) {
 	st := encryptionStatus(c)
 	c.Assert(st.State, check.Equals, EncryptionStateOn)
 	c.Assert(st.Source, check.Equals, crypto.SourceSession)
-	smtp, err := GetSMTP(id, 1)
+	smtp, err := GetSMTP(id, s.scope())
 	c.Assert(err, check.IsNil)
 	c.Assert(smtp.Password, check.Equals, "secret")
 }

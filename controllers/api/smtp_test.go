@@ -83,7 +83,7 @@ func createPasswordProfile(t *testing.T, tc *testContext, name string) models.SM
 
 func storedPassword(t *testing.T, id int64) string {
 	t.Helper()
-	s, err := models.GetSMTP(id, 1)
+	s, err := models.GetSMTP(id, defaultScope())
 	if err != nil {
 		t.Fatal(err)
 	}

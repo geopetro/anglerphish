@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"strconv"
 
-	ctx "github.com/gophish/gophish/context"
 	"github.com/gophish/gophish/imap"
 	"github.com/gophish/gophish/models"
 	"github.com/gorilla/mux"
@@ -22,7 +21,7 @@ func (as *Server) NonCampaignReportMessage(w http.ResponseWriter, r *http.Reques
 		JSONResponse(w, models.Response{Success: false, Message: "Method not allowed"}, http.StatusMethodNotAllowed)
 		return
 	}
-	uid := ctx.Get(r, "user_id").(int64)
+	scope := scopeFrom(r)
 
 	vars := mux.Vars(r)
 	id, err := strconv.ParseInt(vars["id"], 10, 64)
@@ -31,7 +30,7 @@ func (as *Server) NonCampaignReportMessage(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	report, err := models.GetNonCampaignReport(id, uid)
+	report, err := models.GetNonCampaignReport(id, scope)
 	if err != nil {
 		JSONResponse(w, models.Response{Success: false, Message: "Report not found"}, http.StatusNotFound)
 		return
@@ -45,7 +44,7 @@ func (as *Server) NonCampaignReportMessage(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	im, err := models.GetIMAPById(report.ImapId, uid)
+	im, err := models.GetIMAPById(report.ImapId, scope)
 	if err != nil {
 		JSONResponse(w, models.Response{
 			Success: false,
@@ -85,13 +84,13 @@ func (as *Server) NonCampaignReportMessage(w http.ResponseWriter, r *http.Reques
 	JSONResponse(w, message, http.StatusOK)
 }
 
-// IMAPReplies returns reply events across the user's campaigns.
+// IMAPReplies returns reply events across the active team's campaigns.
 func (as *Server) IMAPReplies(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "GET" {
 		JSONResponse(w, models.Response{Success: false, Message: "Method not allowed"}, http.StatusMethodNotAllowed)
 		return
 	}
-	uid := ctx.Get(r, "user_id").(int64)
+	scope := scopeFrom(r)
 
 	var campaignId int64
 	if param := r.URL.Query().Get("campaign_id"); param != "" {
@@ -100,13 +99,13 @@ func (as *Server) IMAPReplies(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	replies, err := models.GetReplies(uid, campaignId, 100)
+	replies, err := models.GetReplies(scope, campaignId, 100)
 	if err != nil {
 		JSONResponse(w, models.Response{Success: false, Message: "Error getting replies"}, http.StatusInternalServerError)
 		return
 	}
 
-	campaigns, err := models.GetCampaigns(uid)
+	campaigns, err := models.GetCampaigns(scope)
 	if err != nil {
 		JSONResponse(w, models.Response{Success: false, Message: "Error getting campaigns"}, http.StatusInternalServerError)
 		return

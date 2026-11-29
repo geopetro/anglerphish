@@ -23,9 +23,10 @@ type SMSTemplateTestSuite struct {
 	admin     models.User
 }
 
-// setupRequestContext adds the user_id to the request context
+// setupRequestContext acts as the admin in the Default team
 func (s *SMSTemplateTestSuite) setupRequestContext(req *http.Request) *http.Request {
-	return ctx.Set(req, "user_id", s.admin.Id)
+	req = ctx.Set(req, "user_id", s.admin.Id)
+	return ctx.Set(req, "team_id", defaultScope().TeamId)
 }
 
 func (s *SMSTemplateTestSuite) SetupSuite() {
@@ -101,6 +102,7 @@ func (s *SMSTemplateTestSuite) TestSMSTemplate() {
 		Name:   "Test SMS Template",
 		Text:   "This is a test SMS template with {{.FirstName}} and {{.URL}}",
 		UserId: 1,
+		TeamId: defaultScope().TeamId,
 	}
 	err := models.PostSMSTemplate(&template)
 	s.Nil(err)
@@ -184,4 +186,26 @@ func (s *SMSTemplateTestSuite) TestSMSTemplate() {
 
 func TestSMSTemplateTestSuite(t *testing.T) {
 	suite.Run(t, new(SMSTemplateTestSuite))
+}
+
+func (s *SMSTemplateTestSuite) TestSMSTemplateRenameOntoTakenNameConflicts() {
+	sc := defaultScope()
+	for _, name := range []string{"Taken", "Other"} {
+		t := models.SMSTemplate{Name: name, Text: "hello", UserId: 1, TeamId: sc.TeamId}
+		s.Nil(models.PostSMSTemplate(&t))
+	}
+	other, err := models.GetSMSTemplateByName("Other", sc)
+	s.Nil(err)
+
+	body, err := json.Marshal(models.SMSTemplate{Id: other.Id, Name: "Taken", Text: "hello"})
+	s.Nil(err)
+	req := httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/sms_templates/%d", other.Id), bytes.NewBuffer(body))
+	req.Header.Set("Content-Type", "application/json")
+	req = s.setupRequestContext(req)
+	response := httptest.NewRecorder()
+	m := mux.NewRouter()
+	m.HandleFunc("/api/sms_templates/{id:[0-9]+}", s.apiServer.SMSTemplate)
+	m.ServeHTTP(response, req)
+	s.Equal(http.StatusConflict, response.Code)
+	s.Contains(response.Body.String(), "SMS template name already in use")
 }

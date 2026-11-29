@@ -19,6 +19,7 @@ import (
 	"time"
 
 	log "github.com/gophish/gophish/logger"
+	"github.com/jinzhu/gorm"
 	"github.com/jordan-wright/email"
 
 	"github.com/gophish/gophish/models"
@@ -165,46 +166,97 @@ type Monitor struct {
 
 // Monitor.start() checks for campaign emails
 // As each account can have its own polling frequency set we need to run one Go routine for
-// each, as well as keeping an eye on newly created user accounts.
+// each IMAP config, as well as keeping an eye on newly created, disabled or deleted configs.
 func (im *Monitor) start(ctx context.Context) {
-	usermap := make(map[int64]int) // Keep track of running go routines, one per user. We assume incrementing non-repeating UIDs (for the case where users are deleted and re-added).
-
+	s := newSupervisor(monitor)
 	for {
-		select {
-		case <-ctx.Done():
+		ims, err := models.GetAllIMAPIds()
+		if err != nil {
+			log.Error(err)
+		} else {
+			s.sync(ctx, ims)
+		}
+		if !sleepCtx(ctx, 10*time.Second) {
 			return
-		default:
-			dbusers, err := models.GetUsers() //Slice of all user ids. Each user gets their own IMAP monitor routine.
-			if err != nil {
-				log.Error(err)
-				break
-			}
-			for _, dbuser := range dbusers {
-				if _, ok := usermap[dbuser.Id]; !ok { // If we don't currently have a running Go routine for this user, check if they have IMAP settings
-					// Check if user has IMAP settings before creating monitor
-					imapSettings, err := models.GetIMAP(dbuser.Id)
-					if err != nil {
-						log.Debugf("Error checking IMAP settings for user %s: %v", dbuser.Username, err)
-						continue
-					}
-
-					if len(imapSettings) == 0 {
-						log.Debugf("User %s has no IMAP settings, skipping monitor creation", dbuser.Username)
-						continue
-					}
-
-					log.Info("Starting new IMAP monitor for user ", dbuser.Username)
-					usermap[dbuser.Id] = 1
-					go monitor(dbuser.Id, ctx)
-				}
-			}
-			time.Sleep(10 * time.Second) // Every ten seconds we check if a new user has been created or if existing users added IMAP settings
 		}
 	}
 }
 
-// monitor will continuously login to the IMAP settings associated to the supplied user id (if the user account has IMAP settings, and they're enabled.)
-// It also verifies the user account exists, and returns if not (for the case of a user being deleted).
+// supervisor keeps exactly one running worker per enabled IMAP config.
+type supervisor struct {
+	mu      sync.Mutex
+	workers map[int64]*worker
+	run     func(context.Context, models.IMAP)
+}
+
+type worker struct {
+	cancel context.CancelFunc
+}
+
+func newSupervisor(run func(context.Context, models.IMAP)) *supervisor {
+	return &supervisor{workers: make(map[int64]*worker), run: run}
+}
+
+// sync starts workers for enabled configs in ims and stops every other worker.
+func (s *supervisor) sync(ctx context.Context, ims []models.IMAP) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	want := make(map[int64]bool)
+	for _, im := range ims {
+		if !im.Enabled {
+			continue
+		}
+		want[im.Id] = true
+		if _, ok := s.workers[im.Id]; ok {
+			continue
+		}
+		wctx, cancel := context.WithCancel(ctx)
+		w := &worker{cancel: cancel}
+		s.workers[im.Id] = w
+		log.Infof("Starting IMAP monitor for config %d in team %d", im.Id, im.TeamId)
+		go func(im models.IMAP) {
+			defer s.done(im.Id, w)
+			s.run(wctx, im)
+		}(im)
+	}
+	for id, w := range s.workers {
+		if !want[id] {
+			log.Infof("Stopping IMAP monitor for config %d", id)
+			w.cancel()
+			delete(s.workers, id)
+		}
+	}
+}
+
+func (s *supervisor) done(id int64, w *worker) {
+	s.mu.Lock()
+	// A stopped worker may finish after a replacement for the same id has started.
+	if s.workers[id] == w {
+		delete(s.workers, id)
+	}
+	s.mu.Unlock()
+	w.cancel()
+}
+
+func (s *supervisor) running(id int64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.workers[id]
+	return ok
+}
+
+// sleepCtx sleeps for d and reports false if ctx was cancelled first.
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
 // minTimeBetweenChecks is the minimum time to wait between IMAP checks in seconds
 // This helps prevent overwhelming the IMAP server with too many connections
 const minTimeBetweenChecks = 10
@@ -214,83 +266,29 @@ var lastCheckTimes = make(map[int64]time.Time)
 var lastConfigUpdateTimes = make(map[int64]time.Time) // Track when config was last modified
 var lastCheckMutex sync.Mutex
 
-func monitor(uid int64, ctx context.Context) {
-	for {
-		select {
-		case <-ctx.Done():
+// monitor polls a single IMAP config until it is deleted, disabled or ctx is cancelled.
+func monitor(ctx context.Context, cfg models.IMAP) {
+	for ctx.Err() == nil {
+		im, err := models.GetIMAPById(cfg.Id, models.Scope{TeamId: cfg.TeamId})
+		if err == gorm.ErrRecordNotFound {
+			log.Infof("IMAP config %d has been deleted. Stopping its monitor.", cfg.Id)
 			return
-		default:
-			// 1. Check if user exists, if not, return.
-			_, err := models.GetUser(uid)
-			if err != nil { // Not sure if there's a better way to determine user existence via id.
-				log.Info("User ", uid, " seems to have been deleted. Stopping IMAP monitor for this user.")
-				return
-			}
-
-			// 2. Check if user has IMAP settings.
-			imapSettings, err := models.GetIMAP(uid)
-			if err != nil {
-				log.Error(err)
-				break
-			}
-
-			// 3. Process each enabled IMAP configuration
-			imapChecked := false
-			for _, im := range imapSettings {
-				// Get fresh configuration from database to ensure we have the latest enabled state
-				freshConfig, err := models.GetIMAPById(im.Id, im.UserId)
-				if err != nil {
-					log.Errorf("Failed to get fresh IMAP config for ID %d: %v", im.Id, err)
-					continue
-				}
-
-				// Replace the in-memory object with the fresh config to ensure we have the latest enabled state
-				prevEnabled := im.Enabled
-				im = freshConfig
-
-				// Only log when enabled status changes or at DEBUG level
-				if prevEnabled != im.Enabled {
-					log.Infof("IMAP config '%s' (ID: %d) enabled status changed: %v -> %v", im.Name, im.Id, prevEnabled, im.Enabled)
-				} else {
-					log.Debugf("IMAP config '%s' (ID: %d) enabled: %v", im.Name, im.Id, im.Enabled)
-				}
-
-				if im.Enabled {
-					// Process this IMAP configuration
-					imapChecked = true
-					log.Debugf("Processing enabled IMAP config '%s' (ID: %d)", im.Name, im.Id)
-					monitorIMAPConfig(freshConfig, ctx)
-				} else {
-					log.Debugf("Skipping disabled IMAP config '%s' (ID: %d)", im.Name, im.Id)
-				}
-			}
-
-			// Only sleep if no IMAP configs were processed
-			if !imapChecked {
-				time.Sleep(10 * time.Second)
-			}
+		} else if err != nil {
+			log.Errorf("Failed to get fresh IMAP config for ID %d: %v", cfg.Id, err)
+			sleepCtx(ctx, 10*time.Second)
+			continue
 		}
+		if !im.Enabled {
+			log.Infof("IMAP config '%s' (ID: %d) was disabled. Stopping its monitor.", im.Name, im.Id)
+			return
+		}
+		log.Debugf("Processing enabled IMAP config '%s' (ID: %d)", im.Name, im.Id)
+		monitorIMAPConfig(im, ctx)
 	}
 }
 
 // monitorIMAPConfig handles checking a single IMAP configuration
 func monitorIMAPConfig(im models.IMAP, ctx context.Context) {
-	// Double-check that this configuration is still enabled
-	// This is to catch any race conditions where the config was disabled
-	// after we started processing it
-	freshestConfig, err := models.GetIMAPById(im.Id, im.UserId)
-	if err != nil {
-		log.Errorf("Failed to get fresh IMAP config for ID %d: %v", im.Id, err)
-		return
-	}
-
-	// If the configuration has been disabled since we started processing it,
-	// don't proceed with checking emails
-	if !freshestConfig.Enabled {
-		log.Debugf("IMAP config '%s' (ID: %d) was disabled after monitor check started. Skipping.", im.Name, im.Id)
-		return
-	}
-
 	// Get the last check time and last update time for this specific IMAP configuration
 	lastCheckMutex.Lock()
 	lastCheckTime, exists := lastCheckTimes[im.Id]
@@ -301,11 +299,8 @@ func monitorIMAPConfig(im models.IMAP, ctx context.Context) {
 
 	// Check if this configuration was recently updated
 	lastUpdateTime, exists := lastConfigUpdateTimes[im.Id]
-	configUpdated := exists && freshestConfig.ModifiedDate.After(lastUpdateTime)
-	if configUpdated {
-		log.Infof("IMAP config '%s' (ID: %d) was updated. Applying new settings.", freshestConfig.Name, freshestConfig.Id)
-		// Update our in-memory copy with latest settings
-		im = freshestConfig
+	if exists && im.ModifiedDate.After(lastUpdateTime) {
+		log.Infof("IMAP config '%s' (ID: %d) was updated. Applying new settings.", im.Name, im.Id)
 		lastConfigUpdateTimes[im.Id] = im.ModifiedDate
 	} else if !exists {
 		// Initialize the update time tracking
@@ -321,7 +316,9 @@ func monitorIMAPConfig(im models.IMAP, ctx context.Context) {
 		// If we checked too recently, wait until the minimum time has passed
 		waitDuration := minWaitTime - timeSinceLastCheck
 		log.Debugf("Waiting %v to avoid overloading IMAP server '%s'", waitDuration, im.Name)
-		time.Sleep(waitDuration)
+		if !sleepCtx(ctx, waitDuration) {
+			return
+		}
 	}
 
 	startTime := time.Now()
@@ -331,7 +328,7 @@ func monitorIMAPConfig(im models.IMAP, ctx context.Context) {
 	lastCheckTimes[im.Id] = startTime
 	lastCheckMutex.Unlock()
 
-	log.Debugf("Checking IMAP '%s' for user %d: %s -> %s", im.Name, im.UserId, im.Username, im.Host)
+	log.Debugf("Checking IMAP '%s' for team %d: %s -> %s", im.Name, im.TeamId, im.Username, im.Host)
 	checkForNewEmails(im)
 
 	// Calculate the proper sleep time to maintain the desired frequency
@@ -343,7 +340,7 @@ func monitorIMAPConfig(im models.IMAP, ctx context.Context) {
 	if sleepDuration > 0 {
 		log.Debugf("IMAP check for '%s' took %v, sleeping for %v to maintain %d second frequency",
 			im.Name, elapsed, sleepDuration, im.IMAPFreq)
-		time.Sleep(sleepDuration)
+		sleepCtx(ctx, sleepDuration)
 	} else {
 		log.Infof("IMAP check for '%s' took %v, which exceeds configured frequency of %d seconds",
 			im.Name, elapsed, im.IMAPFreq)
@@ -482,7 +479,7 @@ func checkForNewEmails(im models.IMAP) {
 
 				// Record the non-campaign report
 				err := models.RecordNonCampaignReport(
-					im.UserId,
+					models.Scope{TeamId: im.TeamId, UserId: im.UserId},
 					im.Id,
 					reporter,
 					m.Email.Subject,
@@ -511,7 +508,7 @@ func checkForNewEmails(im models.IMAP) {
 
 				// Record the non-campaign report
 				err := models.RecordNonCampaignReport(
-					im.UserId,
+					models.Scope{TeamId: im.TeamId, UserId: im.UserId},
 					im.Id, // Use the IMAP ID to track which IMAP configuration received the report
 					reporter,
 					m.Email.Subject,

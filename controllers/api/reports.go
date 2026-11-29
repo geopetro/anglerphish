@@ -22,7 +22,7 @@ import (
 var jobService *reports.JobService
 var fileManager *reports.FileManager
 
-// ReportStats contains statistics about a user's reports
+// ReportStats contains statistics about a team's reports
 type ReportStats struct {
 	Total      int `json:"total"`
 	Queued     int `json:"queued"`
@@ -100,7 +100,7 @@ func methodNotAllowed(w http.ResponseWriter) {
 }
 
 // queueReport validates a request and queues it. It writes the response.
-func queueReport(w http.ResponseWriter, uid int64, req reports.AsyncReportRequest) {
+func queueReport(w http.ResponseWriter, scope models.Scope, req reports.AsyncReportRequest) {
 	if !req.Format.Valid() {
 		JSONResponse(w, models.Response{Success: false, Message: "Unsupported format: " + string(req.Format)}, http.StatusBadRequest)
 		return
@@ -109,7 +109,7 @@ func queueReport(w http.ResponseWriter, uid int64, req reports.AsyncReportReques
 	var jobID int64
 	var err error
 	if req.CampaignSetID != nil && *req.CampaignSetID > 0 {
-		campaignSet, cerr := models.GetCampaignSet(*req.CampaignSetID, uid)
+		campaignSet, cerr := models.GetCampaignSet(*req.CampaignSetID, scope)
 		if cerr != nil {
 			JSONResponse(w, models.Response{Success: false, Message: "Campaign set not found or access denied"}, http.StatusBadRequest)
 			return
@@ -122,7 +122,7 @@ func queueReport(w http.ResponseWriter, uid int64, req reports.AsyncReportReques
 		for i, c := range campaignSet.Campaigns {
 			ids[i] = c.Id
 		}
-		jobID, err = jobService.QueueCampaignSetReport(uid, campaignSet.Id, ids, req.Format, req.Options)
+		jobID, err = jobService.QueueCampaignSetReport(scope, campaignSet.Id, ids, req.Format, req.Options)
 	} else {
 		if len(req.CampaignIDs) == 0 {
 			JSONResponse(w, models.Response{Success: false, Message: "No campaigns selected"}, http.StatusBadRequest)
@@ -135,8 +135,8 @@ func queueReport(w http.ResponseWriter, uid int64, req reports.AsyncReportReques
 				continue
 			}
 			seen[id] = true
-			if _, cerr := models.GetCampaign(id, uid); cerr != nil {
-				log.Warnf("Report request for campaign %d by user %d denied: %v", id, uid, cerr)
+			if _, cerr := models.GetCampaign(id, scope); cerr != nil {
+				log.Warnf("Report request for campaign %d by user %d denied: %v", id, scope.UserId, cerr)
 				continue
 			}
 			valid = append(valid, id)
@@ -145,7 +145,7 @@ func queueReport(w http.ResponseWriter, uid int64, req reports.AsyncReportReques
 			JSONResponse(w, models.Response{Success: false, Message: "No valid campaigns found"}, http.StatusBadRequest)
 			return
 		}
-		jobID, err = jobService.QueueReport(uid, valid, req.Format, req.Options)
+		jobID, err = jobService.QueueReport(scope, valid, req.Format, req.Options)
 	}
 	if err != nil {
 		log.Errorf("Error queueing report: %v", err)
@@ -161,16 +161,16 @@ func (as *Server) QueueReport(w http.ResponseWriter, r *http.Request) {
 		methodNotAllowed(w)
 		return
 	}
-	user, ok := requestUser(w, r)
-	if !ok {
+	if _, ok := requestUser(w, r); !ok {
 		return
 	}
+	scope := scopeFrom(r)
 	var req reports.AsyncReportRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		JSONResponse(w, models.Response{Success: false, Message: "Invalid request format: " + err.Error()}, http.StatusBadRequest)
 		return
 	}
-	queueReport(w, user.Id, req)
+	queueReport(w, scope, req)
 }
 
 // GenerateCampaignSetReport queues a report for a campaign set. Kept for
@@ -181,10 +181,10 @@ func (as *Server) GenerateCampaignSetReport(w http.ResponseWriter, r *http.Reque
 		methodNotAllowed(w)
 		return
 	}
-	user, ok := requestUser(w, r)
-	if !ok {
+	if _, ok := requestUser(w, r); !ok {
 		return
 	}
+	scope := scopeFrom(r)
 	var req reports.AsyncReportRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		JSONResponse(w, models.Response{Success: false, Message: "Invalid request format: " + err.Error()}, http.StatusBadRequest)
@@ -194,28 +194,28 @@ func (as *Server) GenerateCampaignSetReport(w http.ResponseWriter, r *http.Reque
 		JSONResponse(w, models.Response{Success: false, Message: "campaign_set_id is required"}, http.StatusBadRequest)
 		return
 	}
-	queueReport(w, user.Id, req)
+	queueReport(w, scope, req)
 }
 
-// ListReports returns all reports for the current user
+// ListReports returns all reports of the active team
 func (as *Server) ListReports(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		methodNotAllowed(w)
 		return
 	}
-	user, ok := requestUser(w, r)
-	if !ok {
+	if _, ok := requestUser(w, r); !ok {
 		return
 	}
+	scope := scopeFrom(r)
 
-	reportList, err := models.GetReports(user.Id)
+	reportList, err := models.GetReports(scope)
 	if err != nil {
 		JSONResponse(w, models.Response{Success: false, Message: "Error retrieving reports"}, http.StatusInternalServerError)
 		return
 	}
-	statsMap, err := models.GetReportStats(user.Id)
+	statsMap, err := models.GetReportStats(scope)
 	if err != nil {
-		log.Errorf("Error getting report stats for user %d: %v", user.Id, err)
+		log.Errorf("Error getting report stats for team %d: %v", scope.TeamId, err)
 	}
 	stats := ReportStats{
 		Total:      statsMap["total"],
@@ -263,15 +263,15 @@ func (as *Server) GetReportStatus(w http.ResponseWriter, r *http.Request) {
 		methodNotAllowed(w)
 		return
 	}
-	user, ok := requestUser(w, r)
-	if !ok {
+	if _, ok := requestUser(w, r); !ok {
 		return
 	}
+	scope := scopeFrom(r)
 	reportID, ok := reportIDFromRequest(w, r)
 	if !ok {
 		return
 	}
-	status, err := jobService.GetJobStatus(reportID, user.Id)
+	status, err := jobService.GetJobStatus(reportID, scope)
 	if err != nil {
 		JSONResponse(w, models.Response{Success: false, Message: "Report not found"}, http.StatusNotFound)
 		return
@@ -285,15 +285,15 @@ func (as *Server) DownloadReport(w http.ResponseWriter, r *http.Request) {
 		methodNotAllowed(w)
 		return
 	}
-	user, ok := requestUser(w, r)
-	if !ok {
+	if _, ok := requestUser(w, r); !ok {
 		return
 	}
+	scope := scopeFrom(r)
 	reportID, ok := reportIDFromRequest(w, r)
 	if !ok {
 		return
 	}
-	report, err := models.GetReport(reportID, user.Id)
+	report, err := models.GetReport(reportID, scope)
 	if err != nil {
 		JSONResponse(w, models.Response{Success: false, Message: "Report not found"}, http.StatusNotFound)
 		return
@@ -332,15 +332,15 @@ func (as *Server) DeleteReport(w http.ResponseWriter, r *http.Request) {
 		methodNotAllowed(w)
 		return
 	}
-	user, ok := requestUser(w, r)
-	if !ok {
+	if _, ok := requestUser(w, r); !ok {
 		return
 	}
+	scope := scopeFrom(r)
 	reportID, ok := reportIDFromRequest(w, r)
 	if !ok {
 		return
 	}
-	report, err := models.GetReport(reportID, user.Id)
+	report, err := models.GetReport(reportID, scope)
 	if err != nil {
 		JSONResponse(w, models.Response{Success: false, Message: "Report not found"}, http.StatusNotFound)
 		return
@@ -350,7 +350,7 @@ func (as *Server) DeleteReport(w http.ResponseWriter, r *http.Request) {
 			log.Errorf("Error deleting report file %s: %v", report.FilePath, err)
 		}
 	}
-	if err := models.DeleteReport(reportID, user.Id); err != nil {
+	if err := models.DeleteReport(reportID, scope); err != nil {
 		JSONResponse(w, models.Response{Success: false, Message: "Error deleting report"}, http.StatusInternalServerError)
 		return
 	}
@@ -393,10 +393,10 @@ func (as *Server) ValidateCampaigns(w http.ResponseWriter, r *http.Request) {
 		methodNotAllowed(w)
 		return
 	}
-	user, ok := requestUser(w, r)
-	if !ok {
+	if _, ok := requestUser(w, r); !ok {
 		return
 	}
+	scope := scopeFrom(r)
 	var req ValidationRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		JSONResponse(w, models.Response{Success: false, Message: "Invalid request format: " + err.Error()}, http.StatusBadRequest)
@@ -406,7 +406,7 @@ func (as *Server) ValidateCampaigns(w http.ResponseWriter, r *http.Request) {
 		JSONResponse(w, models.Response{Success: false, Message: "No campaigns selected"}, http.StatusBadRequest)
 		return
 	}
-	validation, err := reports.ValidateCampaignData(req.CampaignIDs, user.Id)
+	validation, err := reports.ValidateCampaignData(req.CampaignIDs, scope)
 	if err != nil {
 		JSONResponse(w, models.Response{Success: false, Message: "Error validating campaigns: " + err.Error()}, http.StatusInternalServerError)
 		return

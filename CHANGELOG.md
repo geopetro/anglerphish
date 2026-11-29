@@ -4,6 +4,43 @@ All notable changes to Anglerphish are documented here.
 
 ---
 
+## [Unreleased]
+
+### Added
+- **Teams** - Every template, SMS template, landing page, sending profile, SMS profile, group, URL template, QR code, IMAP configuration, campaign, campaign set, draft, report, global variable and non-campaign stat belongs to a team. Members of a team share these items, and teams cannot see each other's.
+  - **Switching teams** - Users who can see more than one team get a switcher next to the logo, labelled workspace. API calls pick the team with the `X-Team-Id` header, otherwise the team of the browser session, otherwise the user's first team. A team the user cannot access returns 403. A user who is in no team sees a page saying so.
+  - **Roles** - Admins see everything in every team and need no membership. In each team a user is an Operator or a Builder.
+  - **User Management** - A new **Teams** tab creates, renames and deletes teams and manages members with their roles. The user window assigns teams and roles, and new users start in the default team as an Operator. The default team can be renamed but not deleted, and a team that still has items cannot be deleted.
+  - **Unique names** - New and renamed templates, SMS templates, landing pages, sending profiles, SMS profiles, groups and URL templates must have a name that is unique within the team. Duplicates return 409.
+  - **Who created it** - Campaigns record **Created by** and **Launched by** (launching a draft records who launched it), shown on the campaign results page. When two items in a picker share a name, each shows who created it.
+  - **Deleting people** - Deleting a user keeps everything they created, and removing a member from a team keeps their items in the team.
+  - **Per-team settings** - Global variables and non-campaign stats are now kept per team.
+  - **API** - New `/api/teams/` endpoints, team lists on `/api/users/`, `created_by` and `launched_by` on campaigns and `created_by` on items. See the API documentation.
+- **Builder role** - A Builder prepares campaigns and saves drafts but cannot send anything. Creating, deleting, completing or resending campaigns, creating, deleting or completing campaign sets, launching drafts, test emails, test SMS, Direct Injection test sends and unlocking a locked group are refused with 403. Locking a group is allowed. Builders can view sending and SMS profiles and pick them in drafts, and the interface hides what a Builder cannot do.
+- **Running campaign warning** - Editing a landing page, email template, SMS template, sending profile or SMS profile that a running campaign in the same team uses now shows "Used by N running campaign(s)" and warns that changes apply to them immediately.
+
+### Changed
+- **Items picked by id** - Campaigns, campaign sets, draft launches, test emails and test SMS now pick templates, pages, sending profiles and groups by id, so two items with the same name can no longer be mixed up. API scripts can still send a name: it is used when exactly one of the team's items has it, and refused when several do, instead of silently taking the first match.
+- **Sending profiles are operator only** - Only Operators and admins can create, edit or delete sending profiles and SMS profiles, or regenerate Direct Injection certificates. Builders get a read-only View button.
+
+### Fixed
+- **Stored secrets stay on the server** - The API no longer returns SMTP, IMAP and SMS passwords or tokens. Their fields show empty in the forms, and leaving them empty keeps the stored value.
+- **Launching with the mailer disabled** - Launching a campaign or campaign set on a server started with `--disable-mailer` no longer fails. The campaign is queued for the mailer instance, and test sends explain that sending is disabled on this server.
+- **Copying a campaign keeps its groups** - Copy now fills in the groups the campaign was created with. Campaigns created before this release have no stored groups, so their copies still start without groups.
+- **Draft references** - A draft campaign set saved through the API with a template, page, profile or group given only by name now stores that item when the name is unique, and is refused when it is not or when the item belongs to another user. Before, such references were silently dropped at launch.
+- **Draft ownership** - Editing or deleting a draft campaign set now checks that it belongs to you. Before, another user could overwrite or delete its campaigns by id.
+- **Editing drafts** - Saving or deleting a draft campaign set now also removes its old group links, which could otherwise collide with a later save or show groups that were removed.
+- **Landing page MFA codes** - A recipient link can no longer be used to send SMS to any number. A phone typed into the form is only used when the recipient has no stored phone and the page has a phone field, the first number used for a recipient stays locked to them, and each recipient gets at most 3 codes. After that, or when a send fails, the verification page still accepts the last code delivered. Every code sent shows on the timeline with its number. Saving a page with MFA now requires the SMS message to contain `{{.Code}}` and fit in 160 characters.
+- **Tracked requests** - Only admins can view, export or clear tracked requests.
+- **Shared landing page in campaign sets** - A campaign set created through the API with a shared landing page or sending profile given once for the whole set now applies it to every campaign. Before, it was ignored and the set failed with "No landing page specified". A shared page or profile given only by a name that several items share is now refused instead of ignored.
+
+### Notes
+- **Back up before upgrading** - On upgrade, everything moves into a team named **Default** and every non-admin user becomes an Operator in it. The default team can be renamed, and it stays the default whatever its name. Once teams are in use the upgrade cannot be undone, so back up the database first.
+- **Existing data** - Names that were duplicated across different users are kept. Items that no existing user owned stay hidden. Global variables and non-campaign stats are merged into the Default team. When both users had the same variable, the value of the admin with the lowest id wins, then the lowest user id, and each dropped value is written to the log.
+- **MFA on generic campaigns** - A generic campaign uses one shared link, so the MFA phone locks to the first visitor who uses it. Use an email or SMS campaign when each recipient needs their own number.
+
+---
+
 ## [1.6.0] - 2026-11-26
 
 ### Added

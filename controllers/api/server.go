@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 
 	mid "github.com/gophish/gophish/middleware"
@@ -39,6 +40,17 @@ func NewServer(options ...ServerOption) *Server {
 	return as
 }
 
+// errMailerDisabled is returned for test sends when the server runs without a worker.
+var errMailerDisabled = errors.New("Sending is disabled on this server (started with --disable-mailer).")
+
+// launchCampaign hands a campaign to the worker. Without one (--disable-mailer)
+// the mailer instance picks it up from the queue.
+func (as *Server) launchCampaign(c models.Campaign) {
+	if as.worker != nil {
+		go as.worker.LaunchCampaign(c)
+	}
+}
+
 // WithWorker is an option that sets the background worker.
 func WithWorker(w worker.Worker) ServerOption {
 	return func(as *Server) {
@@ -57,35 +69,44 @@ func (as *Server) registerRoutes() {
 	root = root.StrictSlash(true)
 	router := root.PathPrefix("/api/").Subrouter()
 	router.Use(mid.RequireAPIKey)
+	router.Use(mid.RequireTeam)
 	router.Use(mid.EnforceViewOnly)
+	router.HandleFunc("/teams/mine", as.TeamsMine)
+	router.HandleFunc("/teams/active", as.TeamActive)
+	router.HandleFunc("/teams/active/users", as.TeamActiveUsers)
+	router.HandleFunc("/teams/", mid.Use(as.Teams, mid.RequirePermission(models.PermissionModifySystem)))
+	router.HandleFunc("/teams/{id:[0-9]+}", mid.Use(as.TeamById, mid.RequirePermission(models.PermissionModifySystem)))
+	router.HandleFunc("/teams/{id:[0-9]+}/members", mid.Use(as.TeamMembers, mid.RequirePermission(models.PermissionModifySystem)))
+	router.HandleFunc("/teams/{id:[0-9]+}/members/{uid:[0-9]+}", mid.Use(as.TeamMember, mid.RequirePermission(models.PermissionModifySystem)))
 	router.HandleFunc("/imap/", as.IMAPServer)
 	router.HandleFunc("/imap/{id:[0-9]+}", as.IMAPServerById)
 	router.HandleFunc("/imap/validate", as.IMAPServerValidate)
 	router.HandleFunc("/imap/non_campaign_reports", as.NonCampaignReportsEndpoint)
 	router.HandleFunc("/imap/non_campaign_reports/{id:[0-9]+}/message", as.NonCampaignReportMessage)
 	router.HandleFunc("/imap/replies", as.IMAPReplies)
-	router.HandleFunc("/tracked_requests", as.TrackedRequestsEndpoint)
-	router.HandleFunc("/tracked_requests/export", as.TrackedRequestsExport)
+	router.HandleFunc("/tracked_requests", mid.Use(as.TrackedRequestsEndpoint, mid.RequirePermission(models.PermissionModifySystem)))
+	router.HandleFunc("/tracked_requests/export", mid.Use(as.TrackedRequestsExport, mid.RequirePermission(models.PermissionModifySystem)))
 	router.HandleFunc("/people/", as.People)
 	router.HandleFunc("/people/timeline", as.PeopleTimeline)
 	router.HandleFunc("/reset", as.Reset)
-	router.HandleFunc("/campaigns/", as.Campaigns)
+	router.HandleFunc("/campaigns/", mid.Use(as.Campaigns, mid.RequireSender(http.MethodPost, http.MethodDelete)))
 	router.HandleFunc("/campaigns/summary", as.CampaignsSummary)
-	router.HandleFunc("/campaigns/{id:[0-9]+}", as.Campaign)
+	router.HandleFunc("/in_use", as.InUse)
+	router.HandleFunc("/campaigns/{id:[0-9]+}", mid.Use(as.Campaign, mid.RequireSender(http.MethodDelete)))
 	router.HandleFunc("/campaigns/{id:[0-9]+}/results", as.CampaignResults)
 	router.HandleFunc("/campaigns/{id:[0-9]+}/summary", as.CampaignSummary)
-	router.HandleFunc("/campaigns/{id:[0-9]+}/complete", as.CampaignComplete)
+	router.HandleFunc("/campaigns/{id:[0-9]+}/complete", mid.Use(as.CampaignComplete, mid.RequireSender()))
 	router.HandleFunc("/campaigns/{id:[0-9]+}/links", as.CampaignLinks)
-	router.HandleFunc("/campaigns/{id:[0-9]+}/resend", as.CampaignResendFailed)
-	router.HandleFunc("/campaigns/{id:[0-9]+}/results/{rid}/resend", as.CampaignResultResend)
-	router.HandleFunc("/campaign_sets/", as.CampaignSets)
+	router.HandleFunc("/campaigns/{id:[0-9]+}/resend", mid.Use(as.CampaignResendFailed, mid.RequireSender()))
+	router.HandleFunc("/campaigns/{id:[0-9]+}/results/{rid}/resend", mid.Use(as.CampaignResultResend, mid.RequireSender()))
+	router.HandleFunc("/campaign_sets/", mid.Use(as.CampaignSets, mid.RequireSender(http.MethodPost)))
 	router.HandleFunc("/campaign_sets/summary", as.CampaignSetsSummary)
-	router.HandleFunc("/campaign_sets/{id:[0-9]+}", as.CampaignSet)
+	router.HandleFunc("/campaign_sets/{id:[0-9]+}", mid.Use(as.CampaignSet, mid.RequireSender(http.MethodDelete)))
 	router.HandleFunc("/campaign_sets/{id:[0-9]+}/summary", as.CampaignSetSummary)
-	router.HandleFunc("/campaign_sets/{id:[0-9]+}/complete", as.CampaignSetComplete)
+	router.HandleFunc("/campaign_sets/{id:[0-9]+}/complete", mid.Use(as.CampaignSetComplete, mid.RequireSender()))
 	router.HandleFunc("/draft_campaign_sets/", as.DraftCampaignSets)
 	router.HandleFunc("/draft_campaign_sets/{id:[0-9]+}", as.DraftCampaignSet)
-	router.HandleFunc("/draft_campaign_sets/{id:[0-9]+}/launch", as.LaunchDraftCampaignSet)
+	router.HandleFunc("/draft_campaign_sets/{id:[0-9]+}/launch", mid.Use(as.LaunchDraftCampaignSet, mid.RequireSender()))
 	router.HandleFunc("/groups/", as.Groups)
 	router.HandleFunc("/groups/summary", as.GroupsSummary)
 	router.HandleFunc("/groups/{id:[0-9]+}", as.Group)
@@ -98,17 +119,17 @@ func (as *Server) registerRoutes() {
 	router.HandleFunc("/pages/", as.Pages)
 	router.HandleFunc("/pages/{id:[0-9]+}", as.Page)
 	router.HandleFunc("/pages/mfa_template", as.MFADefaultTemplate)
-	router.HandleFunc("/smtp/", as.SendingProfiles)
-	router.HandleFunc("/smtp/{id:[0-9]+}", as.SendingProfile)
-	router.HandleFunc("/smtp/{id:[0-9]+}/dmi/certificate", as.SendingProfileDMICertificate)
-	router.HandleFunc("/smtp/{id:[0-9]+}/dmi/test", as.SendingProfileDMITest)
-	router.HandleFunc("/sms/", as.SMSProfiles)
-	router.HandleFunc("/sms/{id:[0-9]+}", as.SMSProfile)
+	router.HandleFunc("/smtp/", mid.Use(as.SendingProfiles, mid.RequireProfileManager(http.MethodPost)))
+	router.HandleFunc("/smtp/{id:[0-9]+}", mid.Use(as.SendingProfile, mid.RequireProfileManager(http.MethodPut, http.MethodDelete)))
+	router.HandleFunc("/smtp/{id:[0-9]+}/dmi/certificate", mid.Use(as.SendingProfileDMICertificate, mid.RequireProfileManager(http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete)))
+	router.HandleFunc("/smtp/{id:[0-9]+}/dmi/test", mid.Use(as.SendingProfileDMITest, mid.RequireSender()))
+	router.HandleFunc("/sms/", mid.Use(as.SMSProfiles, mid.RequireProfileManager(http.MethodPost)))
+	router.HandleFunc("/sms/{id:[0-9]+}", mid.Use(as.SMSProfile, mid.RequireProfileManager(http.MethodPut, http.MethodDelete)))
 	router.HandleFunc("/sms/{id:[0-9]+}/balance", as.SMSProfileBalance)
 	router.HandleFunc("/users/", mid.Use(as.Users, mid.RequirePermission(models.PermissionModifySystem)))
 	router.HandleFunc("/users/{id:[0-9]+}", mid.Use(as.User))
-	router.HandleFunc("/util/send_test_email", as.SendTestEmail)
-	router.HandleFunc("/util/send_test_sms", as.SendTestSMS)
+	router.HandleFunc("/util/send_test_email", mid.Use(as.SendTestEmail, mid.RequireSender()))
+	router.HandleFunc("/util/send_test_sms", mid.Use(as.SendTestSMS, mid.RequireSender()))
 	router.HandleFunc("/import/group", as.ImportGroup)
 	router.HandleFunc("/import/email", as.ImportEmail)
 	router.HandleFunc("/import/site", as.ImportSite)

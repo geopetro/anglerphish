@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"time"
 
-	ctx "github.com/gophish/gophish/context"
 	"github.com/gophish/gophish/imap"
 	log "github.com/gophish/gophish/logger"
 	"github.com/gophish/gophish/models"
@@ -25,7 +24,7 @@ func (as *Server) IMAPServerValidate(w http.ResponseWriter, r *http.Request) {
 			JSONResponse(w, models.Response{Success: false, Message: "Invalid request"}, http.StatusBadRequest)
 			return
 		}
-		if err := im.FillStoredPassword(ctx.Get(r, "user_id").(int64)); err != nil {
+		if err := im.FillStoredPassword(scopeFrom(r)); err != nil {
 			JSONResponse(w, models.Response{Success: false, Message: "Error loading IMAP configuration"}, http.StatusInternalServerError)
 			return
 		}
@@ -42,7 +41,7 @@ func (as *Server) IMAPServerValidate(w http.ResponseWriter, r *http.Request) {
 func (as *Server) IMAPServer(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == "GET":
-		ss, err := models.GetIMAP(ctx.Get(r, "user_id").(int64))
+		ss, err := models.GetIMAP(scopeFrom(r))
 		if err != nil {
 			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusInternalServerError)
 			return
@@ -58,8 +57,7 @@ func (as *Server) IMAPServer(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		im.ModifiedDate = time.Now().UTC()
-		im.UserId = ctx.Get(r, "user_id").(int64)
-		err = models.PostIMAP(&im, ctx.Get(r, "user_id").(int64))
+		err = models.PostIMAP(&im, scopeFrom(r))
 		if err != nil {
 			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusInternalServerError)
 			return
@@ -76,11 +74,11 @@ func (as *Server) IMAPServerById(w http.ResponseWriter, r *http.Request) {
 		JSONResponse(w, models.Response{Success: false, Message: "Invalid IMAP configuration ID."}, http.StatusBadRequest)
 		return
 	}
-	uid := ctx.Get(r, "user_id").(int64)
+	scope := scopeFrom(r)
 
 	switch {
 	case r.Method == "GET":
-		im, err := models.GetIMAPById(id, uid)
+		im, err := models.GetIMAPById(id, scope)
 		if err != nil {
 			JSONResponse(w, models.Response{Success: false, Message: "IMAP configuration not found."}, http.StatusNotFound)
 			return
@@ -96,7 +94,7 @@ func (as *Server) IMAPServerById(w http.ResponseWriter, r *http.Request) {
 		}
 		im.Id = id
 		im.ModifiedDate = time.Now().UTC()
-		err = models.UpdateIMAP(&im, uid)
+		err = models.UpdateIMAP(&im, scope)
 		if err != nil {
 			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusInternalServerError)
 			return
@@ -104,15 +102,15 @@ func (as *Server) IMAPServerById(w http.ResponseWriter, r *http.Request) {
 
 		// Log clear messages about configuration changes
 		if im.Enabled {
-			log.Infof("IMAP configuration ID %d enabled for user ID %d", im.Id, uid)
+			log.Infof("IMAP configuration ID %d enabled for team ID %d", im.Id, scope.TeamId)
 		} else {
-			log.Infof("IMAP configuration ID %d disabled for user ID %d", im.Id, uid)
+			log.Infof("IMAP configuration ID %d disabled for team ID %d", im.Id, scope.TeamId)
 		}
 
 		JSONResponse(w, models.Response{Success: true, Message: "Successfully updated IMAP configuration."}, http.StatusOK)
 
 	case r.Method == "DELETE":
-		err := models.DeleteIMAPById(id, uid)
+		err := models.DeleteIMAPById(id, scope)
 		if err != nil {
 			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusInternalServerError)
 			return

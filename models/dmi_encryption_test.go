@@ -91,7 +91,7 @@ func (s *ModelsSuite) TestDMIStartupLocksAndDiscard(c *check.C) {
 	c.Assert(rawSMTPColumn(c, id, "dmi_secret"), check.Equals, "")
 	c.Assert(rawDMIGoogleKey(c), check.Equals, "")
 
-	got, err := GetSMTP(id, 1)
+	got, err := GetSMTP(id, s.scope())
 	c.Assert(err, check.IsNil)
 	b, err := json.Marshal(got)
 	c.Assert(err, check.IsNil)

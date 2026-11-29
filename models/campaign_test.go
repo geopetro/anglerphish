@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gophish/gophish/crypto"
+	"github.com/jinzhu/gorm"
 	check "gopkg.in/check.v1"
 )
 
@@ -16,14 +17,14 @@ func (s *ModelsSuite) TestGenerateSendDate(c *check.C) {
 	campaign := s.createCampaignDependencies(c)
 	// Test that if no launch date is provided, the campaign's creation date
 	// is used.
-	err := PostCampaign(&campaign, campaign.UserId)
+	err := PostCampaign(&campaign, s.scope())
 	c.Assert(err, check.Equals, nil)
 	c.Assert(campaign.LaunchDate, check.Equals, campaign.CreatedDate)
 
 	// For comparing the dates, we need to fetch the campaign again. This is
 	// to solve an issue where the campaign object right now has time down to
 	// the microsecond, while in MySQL it's rounded down to the second.
-	campaign, _ = GetCampaign(campaign.Id, campaign.UserId)
+	campaign, _ = GetCampaign(campaign.Id, s.scope())
 
 	ms, err := GetMailLogsByCampaign(campaign.Id)
 	c.Assert(err, check.Equals, nil)
@@ -35,10 +36,10 @@ func (s *ModelsSuite) TestGenerateSendDate(c *check.C) {
 	// campaign's launch date
 	campaign = s.createCampaignDependencies(c)
 	campaign.LaunchDate = time.Now().UTC()
-	err = PostCampaign(&campaign, campaign.UserId)
+	err = PostCampaign(&campaign, s.scope())
 	c.Assert(err, check.Equals, nil)
 
-	campaign, _ = GetCampaign(campaign.Id, campaign.UserId)
+	campaign, _ = GetCampaign(campaign.Id, s.scope())
 
 	ms, err = GetMailLogsByCampaign(campaign.Id)
 	c.Assert(err, check.Equals, nil)
@@ -51,10 +52,10 @@ func (s *ModelsSuite) TestGenerateSendDate(c *check.C) {
 	campaign = s.createCampaignDependencies(c)
 	campaign.LaunchDate = time.Now().UTC()
 	campaign.SendByDate = campaign.LaunchDate.Add(2 * time.Minute)
-	err = PostCampaign(&campaign, campaign.UserId)
+	err = PostCampaign(&campaign, s.scope())
 	c.Assert(err, check.Equals, nil)
 
-	campaign, _ = GetCampaign(campaign.Id, campaign.UserId)
+	campaign, _ = GetCampaign(campaign.Id, s.scope())
 
 	ms, err = GetMailLogsByCampaign(campaign.Id)
 	c.Assert(err, check.Equals, nil)
@@ -124,6 +125,7 @@ func (s *ModelsSuite) TestSMSCampaignValidation(c *check.C) {
 		Target{BaseRecipient: BaseRecipient{Email: "test2@example.com", FirstName: "Second", LastName: "Example"}},
 	}
 	group.UserId = 1
+	group.TeamId = s.scope().TeamId
 	c.Assert(PostGroup(&group), check.Equals, nil)
 	campaign.Groups = []Group{group}
 	err = campaign.Validate()
@@ -147,7 +149,7 @@ func (s *ModelsSuite) TestLaunchCampaignMaillogStatus(c *check.C) {
 	campaign = s.createCampaignDependencies(c)
 	campaign.Name = "New Campaign"
 	campaign.LaunchDate = time.Now().Add(1 * time.Hour)
-	c.Assert(PostCampaign(&campaign, campaign.UserId), check.Equals, nil)
+	c.Assert(PostCampaign(&campaign, s.scope()), check.Equals, nil)
 	ms, err = GetMailLogsByCampaign(campaign.Id)
 	c.Assert(err, check.Equals, nil)
 
@@ -173,7 +175,7 @@ func (s *ModelsSuite) TestLaunchSMSCampaignSMSlogStatus(c *check.C) {
 	campaign = s.createSMSCampaignDependencies(c)
 	campaign.Name = "New SMS Campaign"
 	campaign.LaunchDate = time.Now().Add(1 * time.Hour)
-	c.Assert(PostCampaign(&campaign, campaign.UserId), check.Equals, nil)
+	c.Assert(PostCampaign(&campaign, s.scope()), check.Equals, nil)
 	ms, err = GetSMSLogsByCampaign(campaign.Id)
 	c.Assert(err, check.Equals, nil)
 
@@ -216,7 +218,7 @@ func (s *ModelsSuite) TestCompleteCampaignAlsoDeletesMailLogs(c *check.C) {
 	c.Assert(err, check.Equals, nil)
 	c.Assert(len(ms), check.Equals, len(campaign.Results))
 
-	err = CompleteCampaign(campaign.Id, campaign.UserId)
+	err = CompleteCampaign(campaign.Id, s.scope())
 	c.Assert(err, check.Equals, nil)
 
 	ms, err = GetMailLogsByCampaign(campaign.Id)
@@ -230,7 +232,7 @@ func (s *ModelsSuite) TestCompleteSMSCampaignAlsoDeletesSMSLogs(c *check.C) {
 	c.Assert(err, check.Equals, nil)
 	c.Assert(len(ms), check.Equals, len(campaign.Results))
 
-	err = CompleteCampaign(campaign.Id, campaign.UserId)
+	err = CompleteCampaign(campaign.Id, s.scope())
 	c.Assert(err, check.Equals, nil)
 
 	ms, err = GetSMSLogsByCampaign(campaign.Id)
@@ -240,7 +242,7 @@ func (s *ModelsSuite) TestCompleteSMSCampaignAlsoDeletesSMSLogs(c *check.C) {
 
 func (s *ModelsSuite) TestCampaignGetResults(c *check.C) {
 	campaign := s.createCampaign(c)
-	got, err := GetCampaign(campaign.Id, campaign.UserId)
+	got, err := GetCampaign(campaign.Id, s.scope())
 	c.Assert(err, check.Equals, nil)
 	c.Assert(len(campaign.Results), check.Equals, len(got.Results))
 }
@@ -252,11 +254,11 @@ func (s *ModelsSuite) TestCampaignNewFields(c *check.C) {
 	campaign.QRSize = "256x256"
 	campaign.HTTPAuth = true
 
-	err := PostCampaign(&campaign, campaign.UserId)
+	err := PostCampaign(&campaign, s.scope())
 	c.Assert(err, check.Equals, nil)
 
 	// Fetch the campaign and verify the new fields are saved
-	saved, err := GetCampaign(campaign.Id, campaign.UserId)
+	saved, err := GetCampaign(campaign.Id, s.scope())
 	c.Assert(err, check.Equals, nil)
 	c.Assert(saved.URLParam, check.Equals, "custom_param")
 	c.Assert(saved.QRSize, check.Equals, "256x256")
@@ -268,7 +270,7 @@ func (s *ModelsSuite) TestCampaignDefaultURLParam(c *check.C) {
 	campaign := s.createCampaignDependencies(c)
 	// Don't set URLParam, should default to "rid"
 
-	err := PostCampaign(&campaign, campaign.UserId)
+	err := PostCampaign(&campaign, s.scope())
 	c.Assert(err, check.Equals, nil)
 
 	// The RecipientParameter should be set to "rid" by default
@@ -282,7 +284,7 @@ func (s *ModelsSuite) TestCampaignSendOrderNotRandomized(c *check.C) {
 	campaign.LaunchDate = time.Now().UTC()
 	campaign.SendByDate = campaign.LaunchDate.Add(4 * time.Minute)
 
-	err := PostCampaign(&campaign, campaign.UserId)
+	err := PostCampaign(&campaign, s.scope())
 	c.Assert(err, check.Equals, nil)
 	c.Assert(len(campaign.Results), check.Equals, 4)
 
@@ -310,7 +312,7 @@ func (s *ModelsSuite) TestCampaignRandomizeSendOrder(c *check.C) {
 		campaign.LaunchDate = time.Now().UTC()
 		campaign.SendByDate = campaign.LaunchDate.Add(4 * time.Minute)
 
-		err := PostCampaign(&campaign, campaign.UserId)
+		err := PostCampaign(&campaign, s.scope())
 		c.Assert(err, check.Equals, nil)
 		c.Assert(len(campaign.Results), check.Equals, 4)
 
@@ -328,7 +330,7 @@ func (s *ModelsSuite) TestGetCampaignMailContext(c *check.C) {
 	// Test the GetCampaignMailContext function
 	campaign := s.createCampaign(c)
 
-	mailContext, err := GetCampaignMailContext(campaign.Id, campaign.UserId)
+	mailContext, err := GetCampaignMailContext(campaign.Id, s.scope())
 	c.Assert(err, check.Equals, nil)
 	c.Assert(mailContext.Id, check.Equals, campaign.Id)
 	c.Assert(mailContext.Name, check.Equals, campaign.Name)
@@ -340,7 +342,7 @@ func (s *ModelsSuite) TestGetCampaignSMSContext(c *check.C) {
 	// Test the GetCampaignSMSContext function
 	campaign := s.createSMSCampaign(c)
 
-	smsContext, err := GetCampaignSMSContext(campaign.Id, campaign.UserId)
+	smsContext, err := GetCampaignSMSContext(campaign.Id, s.scope())
 	c.Assert(err, check.Equals, nil)
 	c.Assert(smsContext.Id, check.Equals, campaign.Id)
 	c.Assert(smsContext.Name, check.Equals, campaign.Name)
@@ -352,7 +354,7 @@ func (s *ModelsSuite) TestGetCampaignMailContextWithSMSCampaign(c *check.C) {
 	// Test that GetCampaignMailContext returns error for SMS campaigns
 	campaign := s.createSMSCampaign(c)
 
-	_, err := GetCampaignMailContext(campaign.Id, campaign.UserId)
+	_, err := GetCampaignMailContext(campaign.Id, s.scope())
 	c.Assert(err, check.NotNil)
 	c.Assert(err.Error(), check.Equals, "attempted to get email context for an SMS campaign")
 }
@@ -361,7 +363,7 @@ func (s *ModelsSuite) TestGetCampaignSMSContextWithEmailCampaign(c *check.C) {
 	// Test that GetCampaignSMSContext returns error for email campaigns
 	campaign := s.createCampaign(c)
 
-	_, err := GetCampaignSMSContext(campaign.Id, campaign.UserId)
+	_, err := GetCampaignSMSContext(campaign.Id, s.scope())
 	c.Assert(err, check.NotNil)
 	c.Assert(err.Error(), check.Equals, "attempted to get SMS context for a non-SMS campaign")
 }
@@ -375,19 +377,19 @@ func (s *ModelsSuite) TestCampaignValidateEmailType(c *check.C) {
 	c.Assert(err, check.Equals, nil)
 
 	// Test missing template
-	campaign.Template.Name = ""
+	campaign.Template = Template{}
 	err = campaign.Validate()
 	c.Assert(err, check.Equals, ErrTemplateNotSpecified)
 
 	// Reset template and test missing page
 	campaign.Template.Name = "Test Template"
-	campaign.Page.Name = ""
+	campaign.Page = Page{}
 	err = campaign.Validate()
 	c.Assert(err, check.Equals, ErrPageNotSpecified)
 
 	// Reset page and test missing SMTP
 	campaign.Page.Name = "Test Page"
-	campaign.SMTP.Name = ""
+	campaign.SMTP = SMTP{}
 	err = campaign.Validate()
 	c.Assert(err, check.Equals, ErrSMTPNotSpecified)
 }
@@ -400,30 +402,31 @@ func (s *ModelsSuite) TestCampaignValidateSMSType(c *check.C) {
 	c.Assert(err, check.Equals, nil)
 
 	// Test missing SMS template
-	campaign.SMSTemplate.Name = ""
+	campaign.SMSTemplate = SMSTemplate{}
 	err = campaign.Validate()
 	c.Assert(err, check.Equals, ErrSMSTemplateNotSpecified)
 
 	// Reset SMS template and test missing page
 	campaign.SMSTemplate.Name = "Test SMS Template"
-	campaign.Page.Name = ""
+	campaign.Page = Page{}
 	err = campaign.Validate()
 	c.Assert(err, check.Equals, ErrPageNotSpecified)
 
 	// Reset page and test missing SMS profile
 	campaign.Page.Name = "Test Page"
-	campaign.SMS.Name = ""
+	campaign.SMS = SMS{}
 	err = campaign.Validate()
 	c.Assert(err, check.Equals, ErrSMSNotSpecified)
 }
 
-func setupCampaignDependencies(b *testing.B, size int) {
+func setupCampaignDependencies(b *testing.B, size int) Campaign {
 	group := Group{Name: "Test Group"}
 	// Create a large group of 5000 members
 	for i := 0; i < size; i++ {
 		group.Targets = append(group.Targets, Target{BaseRecipient: BaseRecipient{Email: fmt.Sprintf("test%d@example.com", i), FirstName: "User", LastName: fmt.Sprintf("%d", i)}})
 	}
 	group.UserId = 1
+	group.TeamId = defaultScope().TeamId
 	err := PostGroup(&group)
 	if err != nil {
 		b.Fatalf("error posting group: %v", err)
@@ -435,6 +438,7 @@ func setupCampaignDependencies(b *testing.B, size int) {
 	template.Text = "{{.RId}} - Text"
 	template.HTML = "{{.RId}} - HTML"
 	template.UserId = 1
+	template.TeamId = defaultScope().TeamId
 	err = PostTemplate(&template)
 	if err != nil {
 		b.Fatalf("error posting template: %v", err)
@@ -444,6 +448,7 @@ func setupCampaignDependencies(b *testing.B, size int) {
 	p := Page{Name: "Test Page"}
 	p.HTML = "<html>Test</html>"
 	p.UserId = 1
+	p.TeamId = defaultScope().TeamId
 	err = PostPage(&p)
 	if err != nil {
 		b.Fatalf("error posting page: %v", err)
@@ -452,42 +457,33 @@ func setupCampaignDependencies(b *testing.B, size int) {
 	// Add a sending profile
 	smtp := SMTP{Name: "Test Page"}
 	smtp.UserId = 1
+	smtp.TeamId = defaultScope().TeamId
 	smtp.Host = "example.com"
 	smtp.FromAddress = "test@test.com"
 	err = PostSMTP(&smtp)
 	if err != nil {
 		b.Fatalf("error posting smtp: %v", err)
 	}
+	return Campaign{Name: "Test campaign", UserId: 1, TeamId: defaultScope().TeamId, Template: template, Page: p, SMTP: smtp, Groups: []Group{group}}
 }
 
 // setupCampaign sets up the campaign dependencies as well as posting the
 // actual campaign
 func setupCampaign(b *testing.B, size int) Campaign {
-	setupCampaignDependencies(b, size)
-	campaign := Campaign{Name: "Test campaign"}
-	campaign.UserId = 1
-	campaign.Template = Template{Name: "Test Template"}
-	campaign.Page = Page{Name: "Test Page"}
-	campaign.SMTP = SMTP{Name: "Test Page"}
-	campaign.Groups = []Group{Group{Name: "Test Group"}}
-	PostCampaign(&campaign, 1)
+	campaign := setupCampaignDependencies(b, size)
+	PostCampaign(&campaign, defaultScope())
 	return campaign
 }
 
 func BenchmarkCampaign100(b *testing.B) {
 	setupBenchmark(b)
-	setupCampaignDependencies(b, 100)
+	deps := setupCampaignDependencies(b, 100)
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		campaign := Campaign{Name: "Test campaign"}
-		campaign.UserId = 1
-		campaign.Template = Template{Name: "Test Template"}
-		campaign.Page = Page{Name: "Test Page"}
-		campaign.SMTP = SMTP{Name: "Test Page"}
-		campaign.Groups = []Group{Group{Name: "Test Group"}}
+		campaign := deps
 
 		b.StartTimer()
-		err := PostCampaign(&campaign, 1)
+		err := PostCampaign(&campaign, defaultScope())
 		if err != nil {
 			b.Fatalf("error posting campaign: %v", err)
 		}
@@ -501,18 +497,13 @@ func BenchmarkCampaign100(b *testing.B) {
 
 func BenchmarkCampaign1000(b *testing.B) {
 	setupBenchmark(b)
-	setupCampaignDependencies(b, 1000)
+	deps := setupCampaignDependencies(b, 1000)
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		campaign := Campaign{Name: "Test campaign"}
-		campaign.UserId = 1
-		campaign.Template = Template{Name: "Test Template"}
-		campaign.Page = Page{Name: "Test Page"}
-		campaign.SMTP = SMTP{Name: "Test Page"}
-		campaign.Groups = []Group{Group{Name: "Test Group"}}
+		campaign := deps
 
 		b.StartTimer()
-		err := PostCampaign(&campaign, 1)
+		err := PostCampaign(&campaign, defaultScope())
 		if err != nil {
 			b.Fatalf("error posting campaign: %v", err)
 		}
@@ -526,18 +517,13 @@ func BenchmarkCampaign1000(b *testing.B) {
 
 func BenchmarkCampaign10000(b *testing.B) {
 	setupBenchmark(b)
-	setupCampaignDependencies(b, 10000)
+	deps := setupCampaignDependencies(b, 10000)
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		campaign := Campaign{Name: "Test campaign"}
-		campaign.UserId = 1
-		campaign.Template = Template{Name: "Test Template"}
-		campaign.Page = Page{Name: "Test Page"}
-		campaign.SMTP = SMTP{Name: "Test Page"}
-		campaign.Groups = []Group{Group{Name: "Test Group"}}
+		campaign := deps
 
 		b.StartTimer()
-		err := PostCampaign(&campaign, 1)
+		err := PostCampaign(&campaign, defaultScope())
 		if err != nil {
 			b.Fatalf("error posting campaign: %v", err)
 		}
@@ -554,7 +540,7 @@ func BenchmarkGetCampaign100(b *testing.B) {
 	campaign := setupCampaign(b, 100)
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		_, err := GetCampaign(campaign.Id, campaign.UserId)
+		_, err := GetCampaign(campaign.Id, defaultScope())
 		if err != nil {
 			b.Fatalf("error getting campaign: %v", err)
 		}
@@ -567,7 +553,7 @@ func BenchmarkGetCampaign1000(b *testing.B) {
 	campaign := setupCampaign(b, 1000)
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		_, err := GetCampaign(campaign.Id, campaign.UserId)
+		_, err := GetCampaign(campaign.Id, defaultScope())
 		if err != nil {
 			b.Fatalf("error getting campaign: %v", err)
 		}
@@ -580,7 +566,7 @@ func BenchmarkGetCampaign5000(b *testing.B) {
 	campaign := setupCampaign(b, 5000)
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		_, err := GetCampaign(campaign.Id, campaign.UserId)
+		_, err := GetCampaign(campaign.Id, defaultScope())
 		if err != nil {
 			b.Fatalf("error getting campaign: %v", err)
 		}
@@ -593,7 +579,7 @@ func BenchmarkGetCampaign10000(b *testing.B) {
 	campaign := setupCampaign(b, 10000)
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		_, err := GetCampaign(campaign.Id, campaign.UserId)
+		_, err := GetCampaign(campaign.Id, defaultScope())
 		if err != nil {
 			b.Fatalf("error getting campaign: %v", err)
 		}
@@ -718,10 +704,10 @@ func (s *ModelsSuite) TestEventDetailsOmitsAbsentMessage(c *check.C) {
 }
 
 func (s *ModelsSuite) TestGetRepliesScopedToUser(c *check.C) {
-	replies, err := GetReplies(1, 0, 100)
+	replies, err := GetReplies(s.scope(), 0, 100)
 	c.Assert(err, check.Equals, nil)
 	for _, r := range replies {
-		campaign, cerr := GetCampaign(r.CampaignId, 1)
+		campaign, cerr := GetCampaign(r.CampaignId, s.scope())
 		c.Assert(cerr, check.Equals, nil)
 		c.Assert(campaign.UserId, check.Equals, int64(1))
 	}
@@ -738,7 +724,7 @@ func (s *ModelsSuite) TestGetRepliesReturnsDecryptedMessage(c *check.C) {
 	}
 	c.Assert(result.HandleEmailReply(details), check.Equals, nil)
 
-	replies, err := GetReplies(campaign.UserId, campaign.Id, 100)
+	replies, err := GetReplies(s.scope(), campaign.Id, 100)
 	c.Assert(err, check.Equals, nil)
 	c.Assert(len(replies), check.Equals, 1)
 	c.Assert(replies[0].CampaignName, check.Equals, campaign.Name)
@@ -783,7 +769,7 @@ func (s *ModelsSuite) TestGetRepliesNeverExposesCiphertext(c *check.C) {
 		Update("details", crypto.EncryptedPrefix+"not-a-valid-payload").Error
 	c.Assert(err, check.Equals, nil)
 
-	replies, err := GetReplies(campaign.UserId, campaign.Id, 100)
+	replies, err := GetReplies(s.scope(), campaign.Id, 100)
 	c.Assert(err, check.Equals, nil)
 	c.Assert(len(replies), check.Equals, 1)
 	// The row is still listed, but carries no unreadable content.
@@ -815,4 +801,321 @@ func (s *ModelsSuite) TestApplyRecipientImplications(c *check.C) {
 			c.Assert(f[k], check.Equals, false, check.Commentf("%s: %s", tc.name, k))
 		}
 	}
+}
+
+func (s *ModelsSuite) postSecondTemplate(ch *check.C, sc Scope) Template {
+	t := Template{Name: "Test Template second", Subject: "second", Text: "second", UserId: sc.UserId, TeamId: sc.TeamId}
+	ch.Assert(PostTemplate(&t), check.Equals, nil)
+	s.legacyName(ch, "templates", t.Id, "Test Template")
+	return t
+}
+
+func (s *ModelsSuite) TestPostCampaignUsesTemplateId(ch *check.C) {
+	c := s.createCampaignDependencies(ch)
+	second := s.postSecondTemplate(ch, s.scope())
+	c.Template = Template{Id: second.Id}
+	ch.Assert(PostCampaign(&c, s.scope()), check.Equals, nil)
+	ch.Assert(c.TemplateId, check.Equals, second.Id)
+}
+
+func (s *ModelsSuite) TestPostCampaignAmbiguousNameRefused(ch *check.C) {
+	c := s.createCampaignDependencies(ch)
+	s.postSecondTemplate(ch, s.scope())
+	c.Template = Template{Name: "Test Template"}
+	ch.Assert(PostCampaign(&c, s.scope()), check.Equals, ErrAmbiguousName)
+}
+
+func (s *ModelsSuite) TestPostCampaignByUniqueNames(ch *check.C) {
+	c := s.createCampaignDependencies(ch)
+	want := c.Template.Id
+	c.Template = Template{Name: c.Template.Name}
+	c.Page = Page{Name: c.Page.Name}
+	c.SMTP = SMTP{Name: c.SMTP.Name}
+	c.Groups = []Group{{Name: c.Groups[0].Name}}
+	ch.Assert(PostCampaign(&c, s.scope()), check.Equals, nil)
+	ch.Assert(c.TemplateId, check.Equals, want)
+}
+
+func (s *ModelsSuite) TestPostCampaignOtherTeamsNameNotFound(ch *check.C) {
+	c := s.createCampaignDependencies(ch)
+	b := s.newTeamScope(ch, "B")
+	other := Template{Name: "Only Team B", Subject: "x", Text: "x", UserId: b.UserId, TeamId: b.TeamId}
+	ch.Assert(PostTemplate(&other), check.Equals, nil)
+	c.Template = Template{Name: other.Name}
+	ch.Assert(PostCampaign(&c, s.scope()), check.Equals, ErrTemplateNotFound)
+}
+
+func (s *ModelsSuite) TestPostCampaignNoIdNoNameRefused(ch *check.C) {
+	c := s.createCampaignDependencies(ch)
+	c.Template = Template{}
+	ch.Assert(PostCampaign(&c, s.scope()), check.Equals, ErrTemplateNotSpecified)
+}
+
+func (s *ModelsSuite) TestPostCampaignAmbiguousGroupNameRefused(ch *check.C) {
+	c := s.createCampaignDependencies(ch)
+	dup := Group{Name: "Test Group other", UserId: 1, TeamId: s.scope().TeamId}
+	dup.Targets = []Target{{BaseRecipient: BaseRecipient{Email: "dup@example.com"}}}
+	ch.Assert(PostGroup(&dup), check.Equals, nil)
+	s.legacyName(ch, "groups", dup.Id, "Test Group")
+	c.Groups = []Group{{Name: "Test Group"}}
+	ch.Assert(PostCampaign(&c, s.scope()), check.Equals, ErrAmbiguousName)
+}
+
+func (s *ModelsSuite) TestPostCampaignOtherTeamsTemplateIdRefused(ch *check.C) {
+	c := s.createCampaignDependencies(ch)
+	other := s.postSecondTemplate(ch, s.newTeamScope(ch, "B"))
+	c.Template = Template{Id: other.Id}
+	ch.Assert(PostCampaign(&c, s.scope()), check.Equals, ErrTemplateNotFound)
+}
+
+func (s *ModelsSuite) TestPostCampaignGroupById(ch *check.C) {
+	c := s.createCampaignDependencies(ch)
+	second := Group{Name: "Test Group other", UserId: 1, TeamId: s.scope().TeamId}
+	second.Targets = []Target{{BaseRecipient: BaseRecipient{Email: "only@example.com", FirstName: "Only", LastName: "One"}}}
+	ch.Assert(PostGroup(&second), check.Equals, nil)
+	s.legacyName(ch, "groups", second.Id, "Test Group")
+	c.Groups = []Group{{Id: second.Id}}
+	ch.Assert(PostCampaign(&c, s.scope()), check.Equals, nil)
+	got, err := GetCampaign(c.Id, s.scope())
+	ch.Assert(err, check.Equals, nil)
+	ch.Assert(len(got.Results), check.Equals, 1)
+}
+
+func (s *ModelsSuite) TestPostGenericCampaignPageById(ch *check.C) {
+	p1 := Page{Name: "Test Page", HTML: "<html>one</html>", UserId: 1, TeamId: s.scope().TeamId}
+	ch.Assert(PostPage(&p1), check.Equals, nil)
+	p2 := Page{Name: "Test Page two", HTML: "<html>two</html>", UserId: 1, TeamId: s.scope().TeamId}
+	ch.Assert(PostPage(&p2), check.Equals, nil)
+	s.legacyName(ch, "pages", p2.Id, "Test Page")
+	c := Campaign{Name: "Generic", Type: "generic", UserId: 1, TeamId: s.scope().TeamId, Page: Page{Id: p2.Id}}
+	ch.Assert(PostCampaign(&c, s.scope()), check.Equals, nil)
+	ch.Assert(c.PageId, check.Equals, p2.Id)
+}
+
+func (s *ModelsSuite) TestPostCampaignRecordsGroups(ch *check.C) {
+	c := s.createCampaignDependencies(ch)
+	ch.Assert(PostCampaign(&c, s.scope()), check.Equals, nil)
+	gs, err := GetCampaignGroups(c.Id, s.scope())
+	ch.Assert(err, check.Equals, nil)
+	ch.Assert(gs, check.HasLen, 1)
+	ch.Assert(gs[0].Id, check.Equals, c.Groups[0].Id)
+	ch.Assert(gs[0].Name, check.Equals, c.Groups[0].Name)
+}
+
+func (s *ModelsSuite) TestGetCampaignGroupsOtherTeam(ch *check.C) {
+	c := s.createCampaignDependencies(ch)
+	ch.Assert(PostCampaign(&c, s.scope()), check.Equals, nil)
+	gs, err := GetCampaignGroups(c.Id, s.newTeamScope(ch, "B"))
+	ch.Assert(err, check.Equals, nil)
+	ch.Assert(gs, check.HasLen, 0)
+}
+
+func (s *ModelsSuite) TestPostCampaignSetRecordsGroups(ch *check.C) {
+	c := s.createCampaignDependencies(ch)
+	cs := CampaignSet{Name: "Groups Set", UserId: 1, TeamId: s.scope().TeamId}
+	cs.Campaigns = []Campaign{c}
+	ch.Assert(PostCampaignSet(&cs, s.scope()), check.Equals, nil)
+	gs, err := GetCampaignGroups(cs.Campaigns[0].Id, s.scope())
+	ch.Assert(err, check.Equals, nil)
+	ch.Assert(gs, check.HasLen, 1)
+	ch.Assert(gs[0].Id, check.Equals, c.Groups[0].Id)
+}
+
+func (s *ModelsSuite) TestDeleteCampaignRemovesGroups(ch *check.C) {
+	c := s.createCampaignDependencies(ch)
+	ch.Assert(PostCampaign(&c, s.scope()), check.Equals, nil)
+	ch.Assert(DeleteCampaign(c.Id), check.Equals, nil)
+	var n int
+	ch.Assert(db.Table("campaign_groups").Where("campaign_id = ?", c.Id).Count(&n).Error, check.Equals, nil)
+	ch.Assert(n, check.Equals, 0)
+}
+
+func (s *ModelsSuite) TestCampaignTeamIsolation(ch *check.C) {
+	a := s.newTeamScope(ch, "A")
+	b := s.newTeamScope(ch, "B")
+	c := s.createScopedCampaignDependencies(ch, a)
+	ch.Assert(PostCampaign(&c, a), check.IsNil)
+
+	cs, err := GetCampaigns(b)
+	ch.Assert(err, check.IsNil)
+	ch.Assert(cs, check.HasLen, 0)
+	sums, err := GetCampaignSummaries(b)
+	ch.Assert(err, check.IsNil)
+	ch.Assert(sums.Total, check.Equals, int64(0))
+	_, err = GetCampaign(c.Id, b)
+	ch.Assert(err, check.Equals, gorm.ErrRecordNotFound)
+	_, err = GetCampaignSummary(c.Id, b)
+	ch.Assert(err, check.NotNil)
+	_, err = GetCampaignResults(c.Id, b)
+	ch.Assert(err, check.Equals, gorm.ErrRecordNotFound)
+	_, err = GetCampaignMailContext(c.Id, b)
+	ch.Assert(err, check.Equals, gorm.ErrRecordNotFound)
+
+	ch.Assert(CompleteCampaign(c.Id, b), check.Equals, gorm.ErrRecordNotFound)
+	n, err := DeleteCampaigns([]int64{c.Id}, b)
+	ch.Assert(err, check.IsNil)
+	ch.Assert(n, check.Equals, 0)
+
+	got, err := GetCampaign(c.Id, a)
+	ch.Assert(err, check.IsNil)
+	ch.Assert(got.Status, check.Equals, CampaignInProgress)
+	ch.Assert(got.Results, check.HasLen, 4)
+}
+
+func (s *ModelsSuite) TestCampaignSharedInTeam(ch *check.C) {
+	x := s.newTeamScope(ch, "A")
+	y := s.newMemberScope(ch, x.TeamId, "Y")
+	c := s.createScopedCampaignDependencies(ch, x)
+	ch.Assert(PostCampaign(&c, x), check.IsNil)
+
+	cs, err := GetCampaigns(y)
+	ch.Assert(err, check.IsNil)
+	ch.Assert(cs, check.HasLen, 1)
+	got, err := GetCampaign(c.Id, y)
+	ch.Assert(err, check.IsNil)
+	ch.Assert(got.UserId, check.Equals, x.UserId)
+	ch.Assert(CompleteCampaign(c.Id, y), check.IsNil)
+
+	again, err := GetCampaign(c.Id, x)
+	ch.Assert(err, check.IsNil)
+	ch.Assert(again.Status, check.Equals, CampaignComplete)
+}
+
+func (s *ModelsSuite) TestCampaignNameResolutionPerTeam(ch *check.C) {
+	a := s.newTeamScope(ch, "A")
+	b := s.newTeamScope(ch, "B")
+	postScopedTemplate(ch, a, "Invoice", "from A")
+	inB := postScopedTemplate(ch, b, "Invoice", "from B")
+
+	c := s.createScopedCampaignDependencies(ch, b)
+	c.Template = Template{Name: "Invoice"}
+	ch.Assert(PostCampaign(&c, b), check.IsNil)
+	ch.Assert(c.TemplateId, check.Equals, inB.Id)
+
+	second := postScopedTemplate(ch, b, "Invoice second", "second in B")
+	s.legacyName(ch, "templates", second.Id, "Invoice")
+	byName := s.createScopedCampaignDependencies(ch, b)
+	byName.Template = Template{Name: "Invoice"}
+	byName.Groups = []Group{{Id: byName.Groups[0].Id}}
+	byName.Page = Page{Id: byName.Page.Id}
+	byName.SMTP = SMTP{Id: byName.SMTP.Id}
+	ch.Assert(PostCampaign(&byName, b), check.Equals, ErrAmbiguousName)
+
+	byName.Template = Template{Id: inB.Id}
+	ch.Assert(PostCampaign(&byName, b), check.IsNil)
+	ch.Assert(byName.TemplateId, check.Equals, inB.Id)
+}
+
+func (s *ModelsSuite) TestScopeUserInTwoTeams(ch *check.C) {
+	a := s.newTeamScope(ch, "A")
+	b := s.newTeamScope(ch, "B")
+	ch.Assert(PutTeamMember(&TeamMember{TeamId: b.TeamId, UserId: a.UserId, Role: TeamRoleOperator}), check.IsNil)
+	postScopedTemplate(ch, a, "Invoice", "a")
+
+	ts, err := GetTemplates(Scope{TeamId: b.TeamId, UserId: a.UserId})
+	ch.Assert(err, check.IsNil)
+	ch.Assert(ts, check.HasLen, 0)
+	ts, err = GetTemplates(a)
+	ch.Assert(err, check.IsNil)
+	ch.Assert(ts, check.HasLen, 1)
+}
+
+func (s *ModelsSuite) TestCampaignChildrenCarryTeam(ch *check.C) {
+	b := s.newTeamScope(ch, "B")
+	c := s.createScopedCampaignDependencies(ch, b)
+	ch.Assert(PostCampaign(&c, b), check.IsNil)
+	ch.Assert(c.TeamId, check.Equals, b.TeamId)
+
+	results := []Result{}
+	ch.Assert(db.Where("campaign_id = ?", c.Id).Find(&results).Error, check.IsNil)
+	ch.Assert(results, check.HasLen, 4)
+	for _, r := range results {
+		ch.Assert(r.TeamId, check.Equals, b.TeamId)
+	}
+	logs := []MailLog{}
+	ch.Assert(db.Where("campaign_id = ?", c.Id).Find(&logs).Error, check.IsNil)
+	ch.Assert(logs, check.HasLen, 4)
+	for _, m := range logs {
+		ch.Assert(m.TeamId, check.Equals, b.TeamId)
+	}
+}
+
+func (s *ModelsSuite) TestCampaignPostIgnoresForeignId(ch *check.C) {
+	a := s.newTeamScope(ch, "A")
+	b := s.newTeamScope(ch, "B")
+	orig := s.createScopedCampaignDependencies(ch, a)
+	orig.Name = "A campaign"
+	ch.Assert(PostCampaign(&orig, a), check.IsNil)
+
+	for _, kind := range []string{"email", "generic"} {
+		c := s.createScopedCampaignDependencies(ch, b)
+		c.Id, c.Name, c.Type = orig.Id, "Taken "+kind, kind
+		ch.Assert(PostCampaign(&c, b), check.IsNil)
+		ch.Assert(c.Id, check.Not(check.Equals), orig.Id)
+		_, err := GetCampaign(orig.Id, b)
+		ch.Assert(err, check.Equals, gorm.ErrRecordNotFound)
+	}
+
+	got, err := GetCampaign(orig.Id, a)
+	ch.Assert(err, check.IsNil)
+	ch.Assert(got.Name, check.Equals, "A campaign")
+	ch.Assert(got.Results, check.HasLen, 4)
+	cs, err := GetCampaigns(b)
+	ch.Assert(err, check.IsNil)
+	ch.Assert(cs, check.HasLen, 2)
+}
+
+func (s *ModelsSuite) TestLaunchedByDirect(ch *check.C) {
+	sc := s.newTeamScope(ch, "LB")
+	c := s.createScopedCampaignDependencies(ch, sc)
+	ch.Assert(PostCampaign(&c, sc), check.IsNil)
+	got, err := GetCampaign(c.Id, sc)
+	ch.Assert(err, check.IsNil)
+	ch.Assert(got.LaunchedBy, check.Equals, sc.UserId)
+	ch.Assert(got.CreatedBy, check.Equals, sc.UserId)
+}
+
+func (s *ModelsSuite) TestRunningCampaignsUsing(c *check.C) {
+	run := s.createCampaignDependencies(c)
+	run.Name = "Running one"
+	c.Assert(PostCampaign(&run, s.scope()), check.IsNil)
+
+	done := s.createCampaignDependencies(c)
+	done.Name = "Done one"
+	c.Assert(PostCampaign(&done, s.scope()), check.IsNil)
+	c.Assert(db.Table("campaigns").Where("id = ?", done.Id).UpdateColumn("status", CampaignComplete).Error, check.IsNil)
+
+	other := s.newTeamScope(c, "inuse-other")
+	oc := s.createScopedCampaignDependencies(c, other)
+	c.Assert(PostCampaign(&oc, other), check.IsNil)
+
+	refs, err := RunningCampaignsUsing("page", run.Page.Id, s.scope())
+	c.Assert(err, check.IsNil)
+	c.Assert(refs, check.DeepEquals, []CampaignRef{{Id: run.Id, Name: "Running one"}})
+
+	refs, err = RunningCampaignsUsing("page", done.Page.Id, s.scope())
+	c.Assert(err, check.IsNil)
+	c.Assert(refs, check.HasLen, 0)
+
+	refs, err = RunningCampaignsUsing("page", oc.Page.Id, s.scope())
+	c.Assert(err, check.IsNil)
+	c.Assert(refs, check.HasLen, 0)
+	refs, err = RunningCampaignsUsing("page", oc.Page.Id, other)
+	c.Assert(err, check.IsNil)
+	c.Assert(refs, check.HasLen, 1)
+
+	for kind, id := range map[string]int64{"template": run.Template.Id, "smtp": run.SMTP.Id} {
+		refs, err = RunningCampaignsUsing(kind, id, s.scope())
+		c.Assert(err, check.IsNil)
+		c.Assert(refs, check.HasLen, 1)
+	}
+
+	c.Assert(db.Table("pages").Where("id = ?", run.Page.Id).UpdateColumn("mfa_sms_profile_id", 4242).Error, check.IsNil)
+	refs, err = RunningCampaignsUsing("sms", 4242, s.scope())
+	c.Assert(err, check.IsNil)
+	c.Assert(refs, check.HasLen, 1)
+	c.Assert(refs[0].Id, check.Equals, run.Id)
+
+	_, err = RunningCampaignsUsing("group", 1, s.scope())
+	c.Assert(err, check.NotNil)
 }

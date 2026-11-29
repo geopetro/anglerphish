@@ -264,7 +264,7 @@ func (ps *PhishingServer) PhishHandler(w http.ResponseWriter, r *http.Request) {
 			customNotFound(w, r)
 			return
 		}
-		p, err := models.GetPage(preview.PageId, preview.UserId)
+		p, err := models.GetPage(preview.PageId, models.Scope{TeamId: preview.TeamId})
 		if err != nil {
 			log.Error(err)
 			customNotFound(w, r)
@@ -281,7 +281,7 @@ func (ps *PhishingServer) PhishHandler(w http.ResponseWriter, r *http.Request) {
 	c := ctx.Get(r, "campaign").(models.Campaign)
 	d := ctx.Get(r, "details").(models.EventDetails)
 
-	p, err := models.GetPage(c.PageId, c.UserId)
+	p, err := models.GetPage(c.PageId, models.Scope{TeamId: c.TeamId})
 	if err != nil {
 		log.Error(err)
 		customNotFound(w, r)
@@ -557,7 +557,7 @@ func setupContext(r *http.Request) (*http.Request, error) {
 	if err != nil {
 		return r, err
 	}
-	c, err := models.GetCampaign(rs.CampaignId, rs.UserId)
+	c, err := models.GetCampaign(rs.CampaignId, models.Scope{TeamId: rs.TeamId})
 	if err != nil {
 		log.Error(err)
 		return r, err
@@ -601,13 +601,11 @@ func handleMFAFlow(w http.ResponseWriter, r *http.Request, rs models.Result, p m
 	}
 
 	// This is an initial credential submission - check if we should initiate MFA
-	// First, get the phone number: priority is result.Phone (pre-loaded), then form data
+	// The stored phone wins. The form is only read when the page has a phone field.
 	phone := rs.Phone
 	if phone == "" {
-		// Try to get phone from form submission
-		phone = r.FormValue("phone")
-		if phone == "" {
-			phone = r.FormValue("Phone")
+		if name := p.PhoneInputName(); name != "" {
+			phone = r.PostFormValue(name)
 		}
 	}
 
@@ -623,7 +621,7 @@ func handleMFAFlow(w http.ResponseWriter, r *http.Request, rs models.Result, p m
 		return false
 	}
 
-	smsProfile, err := models.GetSMS(p.MFASMSProfileId, p.UserId)
+	smsProfile, err := models.GetSMS(p.MFASMSProfileId, models.Scope{TeamId: p.TeamId})
 	if err != nil {
 		log.Errorf("Failed to get SMS profile %d for MFA: %v", p.MFASMSProfileId, err)
 		return false
@@ -645,14 +643,30 @@ func handleMFAFlow(w http.ResponseWriter, r *http.Request, rs models.Result, p m
 		return false
 	}
 
-	// Save the MFA code
-	_, err = models.SaveMFACode(rs.RId, code, phone)
-	if err != nil {
+	_, err = models.ReserveMFASend(rs.RId, phone)
+	switch {
+	case err == models.ErrMFAPhoneLocked:
+		log.Warnf("MFA phone %s for rid %s differs from the number already used, skipping MFA", phone, rs.RId)
+		return false
+	case err == models.ErrMFASendLimitReached:
+		// The recipient can still enter the last code they received.
+		log.Warnf("MFA SMS limit of %d reached for rid %s, showing the verification page without sending", models.MaxMFASMSPerRecipient, rs.RId)
+	case err != nil:
 		log.Errorf("Failed to save MFA code for rid %s: %v", rs.RId, err)
 		return false
+	default:
+		sendMFACode(smsProfile, rs, p, d, phone, code)
 	}
 
-	// Generate the SMS message
+	// Show the MFA verification page
+	renderMFAPending(w, r, rs, p, c)
+	return true
+}
+
+// sendMFACode sends the code by SMS and records the send or its failure on the
+// timeline. The code is stored only once sent, so a failed send keeps the
+// previous code valid.
+func sendMFACode(smsProfile models.SMS, rs models.Result, p models.Page, d models.EventDetails, phone string, code string) {
 	message := models.GenerateMFAMessage(p.MFAMessage, code)
 
 	// Send the SMS - use MFAFrom if specified, otherwise use profile default
@@ -660,7 +674,7 @@ func handleMFAFlow(w http.ResponseWriter, r *http.Request, rs models.Result, p m
 	if fromSender == "" {
 		fromSender = smsProfile.From
 	}
-	err = sendMFASMS(smsProfile, phone, message, fromSender)
+	err := sendMFASMSFunc(smsProfile, phone, message, fromSender)
 	if err != nil {
 		log.Errorf("Failed to send MFA SMS to %s for rid %s: %v", phone, rs.RId, err)
 		// Record the failure as a visible event in campaign results
@@ -668,21 +682,26 @@ func handleMFAFlow(w http.ResponseWriter, r *http.Request, rs models.Result, p m
 			log.Errorf("Failed to record MFA send error event for rid %s: %v", rs.RId, recordErr)
 		}
 		// Still show the MFA page even if SMS failed - user can retry
-	} else {
-		log.Infof("MFA code sent to %s for rid %s (from: %s)", phone, rs.RId, fromSender)
-		// Only record "MFA Code Sent" when the SMS was actually delivered to the provider
-		mfaSentDetails := models.EventDetails{
-			Payload: make(map[string][]string),
-			Browser: d.Browser,
-		}
-		mfaSentDetails.Payload["mfa_phone"] = []string{phone}
-		mfaSentDetails.Payload["mfa_from"] = []string{fromSender}
-		if recordErr := rs.HandleMFACodeSent(mfaSentDetails); recordErr != nil {
-			log.Errorf("Failed to record MFA code sent event for rid %s: %v", rs.RId, recordErr)
-		}
+		return
 	}
+	if _, err := models.SaveMFACode(rs.RId, code, phone); err != nil {
+		log.Errorf("Failed to save MFA code for rid %s: %v", rs.RId, err)
+	}
+	log.Infof("MFA code sent to %s for rid %s (from: %s)", phone, rs.RId, fromSender)
+	// Only record "MFA Code Sent" when the SMS was actually delivered to the provider
+	mfaSentDetails := models.EventDetails{
+		Payload: make(map[string][]string),
+		Browser: d.Browser,
+	}
+	mfaSentDetails.Payload["mfa_phone"] = []string{phone}
+	mfaSentDetails.Payload["mfa_from"] = []string{fromSender}
+	if recordErr := rs.HandleMFACodeSent(mfaSentDetails); recordErr != nil {
+		log.Errorf("Failed to record MFA code sent event for rid %s: %v", rs.RId, recordErr)
+	}
+}
 
-	// Show the MFA verification page
+// renderMFAPending shows the MFA verification page after a credential submission.
+func renderMFAPending(w http.ResponseWriter, r *http.Request, rs models.Result, p models.Page, c models.Campaign) {
 	if p.MFAInjectPage {
 		// Use the injected MFA page (custom if set, otherwise default)
 		mfaHTML := models.RenderMFAPage(p.MFAPageHTML, rs.RId, "")
@@ -727,7 +746,7 @@ func handleMFAFlow(w http.ResponseWriter, r *http.Request, rs models.Result, p m
 		if err != nil {
 			log.Error(err)
 			customNotFound(w, r)
-			return true
+			return
 		}
 
 		// Inject MFA pending indicator before </body>
@@ -737,8 +756,6 @@ func handleMFAFlow(w http.ResponseWriter, r *http.Request, rs models.Result, p m
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Write([]byte(html))
 	}
-
-	return true
 }
 
 // handleMFAVerification handles the verification of an MFA code
@@ -872,6 +889,8 @@ func handleMFAVerification(w http.ResponseWriter, r *http.Request, rs models.Res
 
 // sendMFASMS sends an MFA code via SMS using the provided SMS profile
 // fromSender allows overriding the sender ID (if empty, uses profile default)
+var sendMFASMSFunc = sendMFASMS
+
 func sendMFASMS(smsProfile models.SMS, phone string, message string, fromSender string) error {
 	// Ensure phone number is in E.164 format (starts with +)
 	if phone != "" && !strings.HasPrefix(phone, "+") {

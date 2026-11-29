@@ -54,11 +54,25 @@ func createUser(t *testing.T) models.User {
 	return u
 }
 
-// createCampaign creates a launched email campaign owned by uid, with one
-// click and one form submission recorded.
-func createCampaign(t *testing.T, uid int64, name string) models.Campaign {
+// createScope creates a team with one new member and acts as that member.
+func createScope(t *testing.T) models.Scope {
 	t.Helper()
-	group := models.Group{Name: name + " group", UserId: uid}
+	u := createUser(t)
+	team := models.Team{Name: "team-" + u.Username}
+	if err := models.PostTeam(&team); err != nil {
+		t.Fatalf("error creating team: %v", err)
+	}
+	if err := models.PutTeamMember(&models.TeamMember{TeamId: team.Id, UserId: u.Id, Role: models.TeamRoleOperator}); err != nil {
+		t.Fatalf("error adding member: %v", err)
+	}
+	return models.Scope{TeamId: team.Id, UserId: u.Id}
+}
+
+// createCampaign creates a launched email campaign in the scope's team, with
+// one click and one form submission recorded.
+func createCampaign(t *testing.T, sc models.Scope, name string) models.Campaign {
+	t.Helper()
+	group := models.Group{Name: name + " group", UserId: sc.UserId, TeamId: sc.TeamId}
 	group.Targets = []models.Target{
 		{BaseRecipient: models.BaseRecipient{Email: "victim@example.com", FirstName: "Victor", LastName: "Tim"}},
 		{BaseRecipient: models.BaseRecipient{Email: "careful@example.com", FirstName: "Carla", LastName: "Ful"}},
@@ -66,25 +80,25 @@ func createCampaign(t *testing.T, uid int64, name string) models.Campaign {
 	if err := models.PostGroup(&group); err != nil {
 		t.Fatalf("error creating group: %v", err)
 	}
-	template := models.Template{Name: name + " template", Subject: "Hello", Text: "Text", UserId: uid}
+	template := models.Template{Name: name + " template", Subject: "Hello", Text: "Text", UserId: sc.UserId, TeamId: sc.TeamId}
 	if err := models.PostTemplate(&template); err != nil {
 		t.Fatalf("error creating template: %v", err)
 	}
-	page := models.Page{Name: name + " page", HTML: "<html></html>", UserId: uid}
+	page := models.Page{Name: name + " page", HTML: "<html></html>", UserId: sc.UserId, TeamId: sc.TeamId}
 	if err := models.PostPage(&page); err != nil {
 		t.Fatalf("error creating page: %v", err)
 	}
-	smtp := models.SMTP{Name: name + " smtp", Host: "example.com", FromAddress: "a@example.com", UserId: uid}
+	smtp := models.SMTP{Name: name + " smtp", Host: "example.com", FromAddress: "a@example.com", UserId: sc.UserId, TeamId: sc.TeamId}
 	if err := models.PostSMTP(&smtp); err != nil {
 		t.Fatalf("error creating smtp: %v", err)
 	}
-	c := models.Campaign{Name: name, UserId: uid, Template: template, Page: page, SMTP: smtp, Groups: []models.Group{group}}
-	if err := models.PostCampaign(&c, uid); err != nil {
+	c := models.Campaign{Name: name, Template: template, Page: page, SMTP: smtp, Groups: []models.Group{group}}
+	if err := models.PostCampaign(&c, sc); err != nil {
 		t.Fatalf("error creating campaign: %v", err)
 	}
 	c.UpdateStatus(models.CampaignEmailsSent)
 
-	results, err := models.GetCampaignResults(c.Id, uid)
+	results, err := models.GetCampaignResults(c.Id, sc)
 	if err != nil || len(results.Results) == 0 {
 		t.Fatalf("error getting results: %v", err)
 	}
@@ -108,16 +122,16 @@ func createCampaign(t *testing.T, uid int64, name string) models.Campaign {
 	return c
 }
 
-func TestValidateAndFetchUseRequestingUser(t *testing.T) {
-	owner := createUser(t)
-	other := createUser(t)
-	c := createCampaign(t, owner.Id, "Owner campaign")
+func TestValidateAndFetchUseRequestingTeam(t *testing.T) {
+	owner := createScope(t)
+	other := createScope(t)
+	c := createCampaign(t, owner, "Owner campaign")
 
-	v, err := ValidateCampaignData([]int64{c.Id}, owner.Id)
+	v, err := ValidateCampaignData([]int64{c.Id}, owner)
 	if err != nil || !v.Valid {
 		t.Fatalf("owner validation failed: %v %+v", err, v)
 	}
-	data, err := FetchCampaignData([]int64{c.Id}, owner.Id)
+	data, err := FetchCampaignData([]int64{c.Id}, owner)
 	if err != nil {
 		t.Fatalf("owner fetch failed: %v", err)
 	}
@@ -125,18 +139,38 @@ func TestValidateAndFetchUseRequestingUser(t *testing.T) {
 		t.Fatalf("unexpected report data: %+v", data.Campaigns)
 	}
 
-	if v, _ := ValidateCampaignData([]int64{c.Id}, other.Id); v.Valid {
-		t.Fatalf("another user must not validate someone else's campaign")
+	if v, _ := ValidateCampaignData([]int64{c.Id}, other); v.Valid {
+		t.Fatalf("another team must not validate this team's campaign")
 	}
-	if _, err := FetchCampaignData([]int64{c.Id}, other.Id); err == nil {
-		t.Fatalf("another user must not fetch someone else's campaign")
+	if _, err := FetchCampaignData([]int64{c.Id}, other); err == nil {
+		t.Fatalf("another team must not fetch this team's campaign")
+	}
+}
+
+func TestReportJobUsesReportTeam(t *testing.T) {
+	a := createScope(t)
+	b := createScope(t)
+	c := createCampaign(t, a, "Team A campaign")
+	js := NewJobService(NewFileManager(t.TempDir()))
+
+	id, err := js.QueueReport(b, []int64{c.Id}, FormatExcel, ReportOptions{})
+	if err != nil {
+		t.Fatalf("queue failed: %v", err)
+	}
+	report, err := models.GetReport(id, b)
+	if err != nil || report.TeamId != b.TeamId || report.UserId != b.UserId {
+		t.Fatalf("report not stamped with team B: %+v %v", report, err)
+	}
+	err = js.generateReport(context.Background(), report, Settings{}.withDefaults())
+	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("Campaign ID %d: not found", c.Id)) {
+		t.Fatalf("team B report must not see team A campaign, got %v", err)
 	}
 }
 
 func TestReportDataIncludesTimeline(t *testing.T) {
-	owner := createUser(t)
-	c := createCampaign(t, owner.Id, "Timeline campaign")
-	data, err := FetchCampaignData([]int64{c.Id}, owner.Id)
+	owner := createScope(t)
+	c := createCampaign(t, owner, "Timeline campaign")
+	data, err := FetchCampaignData([]int64{c.Id}, owner)
 	if err != nil {
 		t.Fatalf("fetch failed: %v", err)
 	}
@@ -198,16 +232,16 @@ func TestDownloadFileName(t *testing.T) {
 }
 
 func TestQueueClaimRequeueAndExpire(t *testing.T) {
-	owner := createUser(t)
-	c := createCampaign(t, owner.Id, "Queue campaign")
+	owner := createScope(t)
+	c := createCampaign(t, owner, "Queue campaign")
 	js := NewJobService(NewFileManager(t.TempDir()))
 	js.settings = func() Settings { return Settings{Retention: time.Hour}.withDefaults() }
 
-	id, err := js.QueueReport(owner.Id, []int64{c.Id}, FormatExcel, ReportOptions{AnonymizeIPs: true})
+	id, err := js.QueueReport(owner, []int64{c.Id}, FormatExcel, ReportOptions{AnonymizeIPs: true})
 	if err != nil {
 		t.Fatalf("queue failed: %v", err)
 	}
-	report, _ := models.GetReport(id, owner.Id)
+	report, _ := models.GetReport(id, owner)
 	if report.ExpiresAt == nil || time.Until(*report.ExpiresAt) > time.Hour {
 		t.Fatalf("retention not applied: %v", report.ExpiresAt)
 	}
@@ -222,7 +256,7 @@ func TestQueueClaimRequeueAndExpire(t *testing.T) {
 	if n, err := models.RequeueProcessingReports(); err != nil || n < 1 {
 		t.Fatalf("requeue failed: %d %v", n, err)
 	}
-	report, _ = models.GetReport(id, owner.Id)
+	report, _ = models.GetReport(id, owner)
 	if report.Status != models.ReportStatusQueued {
 		t.Fatalf("expected queued after requeue, got %s", report.Status)
 	}
@@ -232,7 +266,7 @@ func TestQueueClaimRequeueAndExpire(t *testing.T) {
 	models.UpdateReportFile(id, path, "expired.xlsx", 1)
 	models.UpdateReportStatus(id, models.ReportStatusCompleted)
 	past := time.Now().UTC().Add(-time.Minute)
-	report, _ = models.GetReport(id, owner.Id)
+	report, _ = models.GetReport(id, owner)
 	report.ExpiresAt = &past
 	models.PutReport(&report)
 	if n := js.CleanupExpiredReports(); n < 1 {
@@ -241,19 +275,19 @@ func TestQueueClaimRequeueAndExpire(t *testing.T) {
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("expired report file should be deleted")
 	}
-	if _, err := models.GetReport(id, owner.Id); err == nil {
+	if _, err := models.GetReport(id, owner); err == nil {
 		t.Fatalf("expired report record should be deleted")
 	}
 }
 
 func TestReportStats(t *testing.T) {
-	owner := createUser(t)
+	owner := createScope(t)
 	js := NewJobService(NewFileManager(t.TempDir()))
-	c := createCampaign(t, owner.Id, "Stats campaign")
-	js.QueueReport(owner.Id, []int64{c.Id}, FormatWord, ReportOptions{})
-	id, _ := js.QueueReport(owner.Id, []int64{c.Id}, FormatWord, ReportOptions{})
+	c := createCampaign(t, owner, "Stats campaign")
+	js.QueueReport(owner, []int64{c.Id}, FormatWord, ReportOptions{})
+	id, _ := js.QueueReport(owner, []int64{c.Id}, FormatWord, ReportOptions{})
 	models.UpdateReportError(id, "boom")
-	stats, err := models.GetReportStats(owner.Id)
+	stats, err := models.GetReportStats(owner)
 	if err != nil {
 		t.Fatalf("stats failed: %v", err)
 	}
@@ -277,18 +311,18 @@ func TestSettingsComeFromTheDatabaseForEachJob(t *testing.T) {
 	}
 
 	// A running service picks the change up for the next report, no restart
-	owner := createUser(t)
-	c := createCampaign(t, owner.Id, "Settings campaign")
+	owner := createScope(t)
+	c := createCampaign(t, owner, "Settings campaign")
 	js := NewJobService(NewFileManager(t.TempDir()))
-	id, err := js.QueueReport(owner.Id, []int64{c.Id}, FormatWord, ReportOptions{})
+	id, err := js.QueueReport(owner, []int64{c.Id}, FormatWord, ReportOptions{})
 	if err != nil {
 		t.Fatalf("queue: %v", err)
 	}
-	report, _ := models.GetReport(id, owner.Id)
+	report, _ := models.GetReport(id, owner)
 	if report.ExpiresAt == nil || time.Until(*report.ExpiresAt) > 48*time.Hour || time.Until(*report.ExpiresAt) < 47*time.Hour {
 		t.Fatalf("retention from settings not applied: %v", report.ExpiresAt)
 	}
-	models.DeleteReport(id, owner.Id)
+	models.DeleteReport(id, owner)
 }
 
 // pythonWithOpenpyxl returns a Python interpreter that can build Excel reports.
@@ -308,19 +342,19 @@ func pythonWithOpenpyxl(t *testing.T) string {
 // and that captured values can't become formulas.
 func TestEndToEndExcelReportForNonAdmin(t *testing.T) {
 	py := pythonWithOpenpyxl(t)
-	owner := createUser(t)
-	c := createCampaign(t, owner.Id, "E2E campaign")
+	owner := createScope(t)
+	c := createCampaign(t, owner, "E2E campaign")
 
 	js := NewJobService(NewFileManager(t.TempDir()))
 	js.python.PythonPath = py
 
-	id, err := js.QueueReport(owner.Id, []int64{c.Id}, FormatExcel, ReportOptions{AnonymizeEmails: true, AnonymizeIPs: true})
+	id, err := js.QueueReport(owner, []int64{c.Id}, FormatExcel, ReportOptions{AnonymizeEmails: true, AnonymizeIPs: true})
 	if err != nil {
 		t.Fatalf("queue failed: %v", err)
 	}
 	js.processQueuedJobs(context.Background())
 
-	report, err := models.GetReport(id, owner.Id)
+	report, err := models.GetReport(id, owner)
 	if err != nil {
 		t.Fatalf("get report: %v", err)
 	}

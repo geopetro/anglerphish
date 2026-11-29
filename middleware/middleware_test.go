@@ -4,11 +4,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gophish/gophish/config"
 	ctx "github.com/gophish/gophish/context"
 	"github.com/gophish/gophish/models"
+	"github.com/gorilla/sessions"
 )
 
 var successHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -207,5 +209,201 @@ func TestApplySecurityHeaders(t *testing.T) {
 		if got != value {
 			t.Fatalf("incorrect security header received for %s: expected %s got %s", header, value, got)
 		}
+	}
+}
+
+func teamRequest(t *testing.T, u models.User, header string, session *sessions.Session) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	if header != "" {
+		req.Header.Set(TeamHeader, header)
+	}
+	req = ctx.Set(req, "user", u)
+	if session != nil {
+		req = ctx.Set(req, "session", session)
+	}
+	h := RequireTeam(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(fmt.Sprint(ctx.Get(r, "team_id").(int64))))
+	}))
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	return w
+}
+
+func teamUser(t *testing.T, name string, teams ...models.Team) models.User {
+	t.Helper()
+	role, err := models.GetRoleBySlug(models.RoleUser)
+	if err != nil {
+		t.Fatalf("error getting role: %v", err)
+	}
+	u := models.User{Username: name, Hash: "x", ApiKey: name + "-key", Role: role, RoleID: role.ID}
+	if err := models.PutUser(&u); err != nil {
+		t.Fatalf("error creating user: %v", err)
+	}
+	for _, tm := range teams {
+		if err := models.PutTeamMember(&models.TeamMember{TeamId: tm.Id, UserId: u.Id, Role: models.TeamRoleOperator}); err != nil {
+			t.Fatalf("error adding member: %v", err)
+		}
+	}
+	return u
+}
+
+func newTeam(t *testing.T, name string) models.Team {
+	t.Helper()
+	tm := models.Team{Name: name}
+	if err := models.PostTeam(&tm); err != nil {
+		t.Fatalf("error creating team: %v", err)
+	}
+	return tm
+}
+
+func sessionFor(u models.User, teamID int64) *sessions.Session {
+	s := sessions.NewSession(Store, "gophish")
+	s.Values["id"] = u.Id
+	s.Values["team_id"] = teamID
+	return s
+}
+
+func TestRequireTeamDefaultsToFirstTeam(t *testing.T) {
+	setupTest(t)
+	admin, _ := models.GetUser(1)
+	dt, _ := models.GetDefaultTeam()
+	w := teamRequest(t, admin, "", nil)
+	if w.Code != http.StatusOK || w.Body.String() != fmt.Sprint(dt.Id) {
+		t.Fatalf("expected default team %d, got %d %q", dt.Id, w.Code, w.Body.String())
+	}
+}
+
+func TestRequireTeamHeader(t *testing.T) {
+	setupTest(t)
+	a := newTeam(t, "A")
+	b := newTeam(t, "B")
+	u := teamUser(t, "member", b)
+	if w := teamRequest(t, u, fmt.Sprint(b.Id), nil); w.Code != http.StatusOK || w.Body.String() != fmt.Sprint(b.Id) {
+		t.Fatalf("expected team B, got %d %q", w.Code, w.Body.String())
+	}
+	for _, h := range []string{fmt.Sprint(a.Id), "abc"} {
+		w := teamRequest(t, u, h, nil)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("header %q: expected 403, got %d", h, w.Code)
+		}
+		if !strings.Contains(w.Body.String(), ErrTeamForbidden.Error()) {
+			t.Fatalf("header %q: unexpected body %q", h, w.Body.String())
+		}
+	}
+}
+
+func TestRequireTeamSession(t *testing.T) {
+	setupTest(t)
+	dt, _ := models.GetDefaultTeam()
+	b := newTeam(t, "B")
+	u := teamUser(t, "member", dt, b)
+	w := teamRequest(t, u, "", sessionFor(u, b.Id))
+	if w.Code != http.StatusOK || w.Body.String() != fmt.Sprint(b.Id) {
+		t.Fatalf("expected team B, got %d %q", w.Code, w.Body.String())
+	}
+}
+
+func TestRequireTeamStaleSessionFallsBack(t *testing.T) {
+	setupTest(t)
+	dt, _ := models.GetDefaultTeam()
+	b := newTeam(t, "B")
+	u := teamUser(t, "member", dt, b)
+	s := sessionFor(u, b.Id)
+	if err := models.DeleteTeamMember(b.Id, u.Id); err != nil {
+		t.Fatalf("error removing member: %v", err)
+	}
+	w := teamRequest(t, u, "", s)
+	if w.Code != http.StatusOK || w.Body.String() != fmt.Sprint(dt.Id) {
+		t.Fatalf("expected first team %d, got %d %q", dt.Id, w.Code, w.Body.String())
+	}
+}
+
+func TestRequireTeamNoTeam(t *testing.T) {
+	setupTest(t)
+	u := teamUser(t, "loner")
+	w := teamRequest(t, u, "", nil)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d", w.Code)
+	}
+	if !strings.Contains(w.Body.String(), "You are not a member of any team.") {
+		t.Fatalf("unexpected body %q", w.Body.String())
+	}
+}
+
+func TestRequireTeamIgnoresOtherUsersSession(t *testing.T) {
+	setupTest(t)
+	dt, _ := models.GetDefaultTeam()
+	b := newTeam(t, "B")
+	a := teamUser(t, "usera", dt, b)
+	c := teamUser(t, "userc", dt, b)
+	w := teamRequest(t, c, "", sessionFor(a, b.Id))
+	if w.Code != http.StatusOK || w.Body.String() != fmt.Sprint(dt.Id) {
+		t.Fatalf("expected C's first team %d, got %d %q", dt.Id, w.Code, w.Body.String())
+	}
+}
+
+func TestRequireSender(t *testing.T) {
+	serve := func(role string, mw func(http.Handler) http.HandlerFunc, method string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "/", nil)
+		req = ctx.Set(req, "team_role", role)
+		response := httptest.NewRecorder()
+		mw(successHandler).ServeHTTP(response, req)
+		return response
+	}
+	listed := RequireSender(http.MethodPost, http.MethodDelete)
+	w := serve(models.TeamRoleBuilder, listed, http.MethodPost)
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), models.ErrBuilderCannotSend.Error()) {
+		t.Fatalf("expected 403 with message, got %d %s", w.Code, w.Body.String())
+	}
+	if w := serve(models.TeamRoleBuilder, listed, http.MethodGet); w.Code != http.StatusOK {
+		t.Fatalf("expected unlisted method to pass, got %d", w.Code)
+	}
+	for _, role := range []string{models.TeamRoleOperator, models.TeamRoleAdmin} {
+		for _, m := range []string{http.MethodPost, http.MethodDelete} {
+			if w := serve(role, listed, m); w.Code != http.StatusOK {
+				t.Fatalf("%s %s: expected 200, got %d", role, m, w.Code)
+			}
+		}
+	}
+	for _, role := range []string{"", "missing"} {
+		req := httptest.NewRequest(http.MethodPost, "/", nil)
+		if role == "" {
+			req = ctx.Set(req, "team_role", "")
+		}
+		response := httptest.NewRecorder()
+		listed(successHandler).ServeHTTP(response, req)
+		if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), models.ErrBuilderCannotSend.Error()) {
+			t.Fatalf("role %q: expected 403 with message, got %d %s", role, response.Code, response.Body.String())
+		}
+	}
+	all := RequireSender()
+	for _, m := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete} {
+		if w := serve(models.TeamRoleBuilder, all, m); w.Code != http.StatusForbidden {
+			t.Fatalf("%s: expected 403, got %d", m, w.Code)
+		}
+	}
+}
+
+func TestRequireProfileManager(t *testing.T) {
+	serve := func(role, method string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "/", nil)
+		req = ctx.Set(req, "team_role", role)
+		response := httptest.NewRecorder()
+		RequireProfileManager(http.MethodPost)(successHandler).ServeHTTP(response, req)
+		return response
+	}
+	w := serve(models.TeamRoleBuilder, http.MethodPost)
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), models.ErrBuilderCannotManageProfiles.Error()) {
+		t.Fatalf("expected 403 with message, got %d %s", w.Code, w.Body.String())
+	}
+	if w := serve("", http.MethodPost); w.Code != http.StatusForbidden {
+		t.Fatalf("empty role must fail closed, got %d", w.Code)
+	}
+	if w := serve(models.TeamRoleBuilder, http.MethodGet); w.Code != http.StatusOK {
+		t.Fatalf("expected GET to pass, got %d", w.Code)
+	}
+	if w := serve(models.TeamRoleOperator, http.MethodPost); w.Code != http.StatusOK {
+		t.Fatalf("expected operator to pass, got %d", w.Code)
 	}
 }

@@ -6,18 +6,16 @@ import (
 	"strconv"
 	"time"
 
-	ctx "github.com/gophish/gophish/context"
 	log "github.com/gophish/gophish/logger"
 	"github.com/gophish/gophish/models"
 	"github.com/gorilla/mux"
-	"github.com/jinzhu/gorm"
 )
 
 // SendingProfiles handles requests for the /api/smtp/ endpoint
 func (as *Server) SendingProfiles(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == "GET":
-		ss, err := models.GetSMTPs(ctx.Get(r, "user_id").(int64))
+		ss, err := models.GetSMTPs(scopeFrom(r))
 		if err != nil {
 			log.Error(err)
 		}
@@ -31,15 +29,9 @@ func (as *Server) SendingProfiles(w http.ResponseWriter, r *http.Request) {
 			JSONResponse(w, models.Response{Success: false, Message: "Invalid request"}, http.StatusBadRequest)
 			return
 		}
-		// Check to make sure the name is unique
-		_, err = models.GetSMTPByName(s.Name, ctx.Get(r, "user_id").(int64))
-		if err != gorm.ErrRecordNotFound {
-			JSONResponse(w, models.Response{Success: false, Message: "SMTP name already in use"}, http.StatusConflict)
-			log.Error(err)
-			return
-		}
 		// Validate sees the owner so it can find a stored DMI secret.
-		s.UserId = ctx.Get(r, "user_id").(int64)
+		s.TeamId = scopeFrom(r).TeamId
+		s.UserId = scopeFrom(r).UserId
 		// Invalid input is a 400, as on PUT; only a failed save is a 500.
 		err = s.Validate()
 		if err != nil {
@@ -48,6 +40,10 @@ func (as *Server) SendingProfiles(w http.ResponseWriter, r *http.Request) {
 		}
 		s.ModifiedDate = time.Now().UTC()
 		err = models.PostSMTP(&s)
+		if err == models.ErrSMTPNameInUse {
+			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusConflict)
+			return
+		}
 		if err != nil {
 			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusInternalServerError)
 			return
@@ -61,7 +57,7 @@ func (as *Server) SendingProfiles(w http.ResponseWriter, r *http.Request) {
 func (as *Server) SendingProfile(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	id, _ := strconv.ParseInt(vars["id"], 0, 64)
-	s, err := models.GetSMTP(id, ctx.Get(r, "user_id").(int64))
+	s, err := models.GetSMTP(id, scopeFrom(r))
 	if err != nil {
 		JSONResponse(w, models.Response{Success: false, Message: "SMTP not found"}, http.StatusNotFound)
 		return
@@ -70,7 +66,7 @@ func (as *Server) SendingProfile(w http.ResponseWriter, r *http.Request) {
 	case r.Method == "GET":
 		JSONResponse(w, s, http.StatusOK)
 	case r.Method == "DELETE":
-		err = models.DeleteSMTP(id, ctx.Get(r, "user_id").(int64))
+		err = models.DeleteSMTP(id, scopeFrom(r))
 		if err != nil {
 			JSONResponse(w, models.Response{Success: false, Message: "Error deleting SMTP"}, http.StatusInternalServerError)
 			return
@@ -87,7 +83,8 @@ func (as *Server) SendingProfile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Validate sees the owner so it can find a stored DMI secret.
-		s.UserId = ctx.Get(r, "user_id").(int64)
+		s.TeamId = scopeFrom(r).TeamId
+		s.UserId = scopeFrom(r).UserId
 		err = s.Validate()
 		if err != nil {
 			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusBadRequest)
@@ -95,6 +92,10 @@ func (as *Server) SendingProfile(w http.ResponseWriter, r *http.Request) {
 		}
 		s.ModifiedDate = time.Now().UTC()
 		err = models.PutSMTP(&s)
+		if err == models.ErrSMTPNameInUse {
+			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusConflict)
+			return
+		}
 		if err != nil {
 			JSONResponse(w, models.Response{Success: false, Message: "Error updating page"}, http.StatusInternalServerError)
 			return

@@ -7,7 +7,7 @@
     <ul class="nav nav-tabs" id="monitorTabs" style="margin-bottom:20px;">
         <li class="active"><a href="#reportsPane" data-toggle="tab">Non-Campaign Reports</a></li>
         <li><a href="#repliesPane" data-toggle="tab">Replies</a></li>
-        <li><a href="#trackedPane" data-toggle="tab">Tracked Requests</a></li>
+        {{if .ModifySystem}}<li><a href="#trackedPane" data-toggle="tab">Tracked Requests</a></li>{{end}}
     </ul>
     <div class="tab-content">
     <div class="tab-pane active" id="reportsPane">
@@ -85,13 +85,14 @@
             <tbody></tbody>
         </table>
     </div>
+    {{if .ModifySystem}}
     <div class="tab-pane" id="trackedPane">
         <div class="alert alert-info">
             <i class="fa fa-info-circle"></i>
             Monitor requests with <strong>X-Tracked</strong> header.
         </div>
         <div style="margin-bottom:15px;">
-            <button type="button" class="btn btn-default" id="tracked_export_btn">
+            <button type="button" class="btn btn-primary" id="tracked_export_btn">
                 <i class="fa fa-download"></i> Export CSV
             </button>
             <button type="button" class="btn btn-danger" id="tracked_clear_btn">
@@ -116,6 +117,7 @@
             <tbody></tbody>
         </table>
     </div>
+    {{end}}
     </div>
     <div class="modal fade modal-vcenter" id="trackedQueryModal" tabindex="-1" role="dialog">
         <div class="modal-dialog" role="document">

@@ -12,7 +12,7 @@ func (s *ModelsSuite) postPeopleCampaign(c *check.C, name string, launch time.Ti
 	campaign := s.createCampaignDependencies(c)
 	campaign.Name = name
 	campaign.LaunchDate = launch
-	c.Assert(PostCampaign(&campaign, 1), check.Equals, nil)
+	c.Assert(PostCampaign(&campaign, s.scope()), check.Equals, nil)
 	return campaign
 }
 
@@ -57,7 +57,7 @@ func (s *ModelsSuite) twoPeopleCampaigns(c *check.C) (Campaign, Campaign) {
 func (s *ModelsSuite) TestPeopleStatsCountsAcrossCampaigns(c *check.C) {
 	s.twoPeopleCampaigns(c)
 
-	people, err := GetPeopleStats(1, PeopleFilter{})
+	people, err := GetPeopleStats(s.scope(), PeopleFilter{})
 	c.Assert(err, check.Equals, nil)
 	c.Assert(len(people), check.Equals, 2)
 	c.Assert(people[0].Key, check.Equals, "test1@example.com")
@@ -80,21 +80,22 @@ func (s *ModelsSuite) TestPeopleStatsCountsAcrossCampaigns(c *check.C) {
 }
 
 // TestPeopleStatsListsCurrentGroups verifies each person carries the names of
-// the user's groups they are currently in: deduplicated, sorted, matched
-// case-insensitively, and never including another user's groups.
+// the team's groups they are currently in: deduplicated, sorted, matched
+// case-insensitively, and never including another team's groups.
 func (s *ModelsSuite) TestPeopleStatsListsCurrentGroups(c *check.C) {
 	s.twoPeopleCampaigns(c)
 
-	vip := Group{Name: "VIP", UserId: 1, Targets: []Target{
+	vip := Group{Name: "VIP", UserId: 1, TeamId: s.scope().TeamId, Targets: []Target{
 		{BaseRecipient: BaseRecipient{Email: "TEST1@example.com", FirstName: "First", LastName: "Example"}},
 	}}
 	c.Assert(PostGroup(&vip), check.Equals, nil)
-	foreign := Group{Name: "Someone Else", UserId: 2, Targets: []Target{
+	b := s.newTeamScope(c, "B")
+	foreign := Group{Name: "Someone Else", UserId: b.UserId, TeamId: b.TeamId, Targets: []Target{
 		{BaseRecipient: BaseRecipient{Email: "test2@example.com", FirstName: "Second", LastName: "Example"}},
 	}}
 	c.Assert(PostGroup(&foreign), check.Equals, nil)
 
-	people, err := GetPeopleStats(1, PeopleFilter{})
+	people, err := GetPeopleStats(s.scope(), PeopleFilter{})
 	c.Assert(err, check.Equals, nil)
 	// Both campaigns created their own "Test Group"; the name appears once.
 	c.Assert(findPerson(c, people, "test1@example.com").Groups, check.DeepEquals, []string{"Test Group", "VIP"})
@@ -110,7 +111,7 @@ func (s *ModelsSuite) TestPeopleStatsMergesEmailCase(c *check.C) {
 	addPeopleEvents(c, first.Id, "test1@example.com", EventSent)
 	addPeopleEvents(c, second.Id, "Test1@Example.com", EventSent, EventClicked)
 
-	people, err := GetPeopleStats(1, PeopleFilter{})
+	people, err := GetPeopleStats(s.scope(), PeopleFilter{})
 	c.Assert(err, check.Equals, nil)
 	c.Assert(personKeys(people), check.DeepEquals, []string{"test1@example.com"})
 	c.Assert(people[0].Sent, check.Equals, int64(2))
@@ -121,14 +122,14 @@ func (s *ModelsSuite) TestPeopleStatsMergesEmailCase(c *check.C) {
 func (s *ModelsSuite) TestPeopleStatsSkipsUnsent(c *check.C) {
 	s.twoPeopleCampaigns(c)
 
-	people, err := GetPeopleStats(1, PeopleFilter{})
+	people, err := GetPeopleStats(s.scope(), PeopleFilter{})
 	c.Assert(err, check.Equals, nil)
 	// test3 and test4 have result rows in both campaigns but were never sent.
 	c.Assert(personKeys(people), check.DeepEquals, []string{"test1@example.com", "test2@example.com"})
 }
 
 func (s *ModelsSuite) TestPeopleStatsEmptyIsNotNil(c *check.C) {
-	people, err := GetPeopleStats(1, PeopleFilter{})
+	people, err := GetPeopleStats(s.scope(), PeopleFilter{})
 	c.Assert(err, check.Equals, nil)
 	c.Assert(people, check.NotNil)
 	c.Assert(len(people), check.Equals, 0)
@@ -141,7 +142,7 @@ func (s *ModelsSuite) TestPeopleStatsReportRate(c *check.C) {
 	addPeopleEvents(c, first.Id, "test1@example.com", EventSent, EventOpened, EventReported)
 	addPeopleEvents(c, second.Id, "test1@example.com", EventSent, EventOpened)
 
-	people, err := GetPeopleStats(1, PeopleFilter{})
+	people, err := GetPeopleStats(s.scope(), PeopleFilter{})
 	c.Assert(err, check.Equals, nil)
 	t1 := findPerson(c, people, "test1@example.com")
 	c.Assert(t1.Sent, check.Equals, int64(2))
@@ -163,7 +164,7 @@ func (s *ModelsSuite) TestPeopleStatsRoundsPercentages(c *check.C) {
 		}
 	}
 
-	people, err := GetPeopleStats(1, PeopleFilter{})
+	people, err := GetPeopleStats(s.scope(), PeopleFilter{})
 	c.Assert(err, check.Equals, nil)
 	t1 := findPerson(c, people, "test1@example.com")
 	// Replying counts as a failure: 1 of 3 campaigns.
@@ -177,7 +178,7 @@ func (s *ModelsSuite) TestPeopleStatsSMSKeyedByPhone(c *check.C) {
 		Updates(map[string]interface{}{"email": "", "phone": "+15550001"}).Error, check.Equals, nil)
 	addPeopleEvents(c, campaign.Id, "+15550001", EventSMSSent, EventClicked)
 
-	people, err := GetPeopleStats(1, PeopleFilter{})
+	people, err := GetPeopleStats(s.scope(), PeopleFilter{})
 	c.Assert(err, check.Equals, nil)
 	p := findPerson(c, people, "+15550001")
 	c.Assert(p.Sent, check.Equals, int64(1))
@@ -196,54 +197,56 @@ func (s *ModelsSuite) TestPeopleStatsFilters(c *check.C) {
 	first.Name = "Set Campaign A"
 	second := s.createCampaignDependencies(c)
 	second.Name = "Set Campaign B"
-	cs := CampaignSet{Name: "Test Set", UserId: 1, LaunchDate: now.Add(-24 * time.Hour)}
+	cs := CampaignSet{Name: "Test Set", UserId: 1, TeamId: s.scope().TeamId, LaunchDate: now.Add(-24 * time.Hour)}
 	cs.Campaigns = []Campaign{first, second}
-	c.Assert(PostCampaignSet(&cs, 1), check.Equals, nil)
+	c.Assert(PostCampaignSet(&cs, s.scope()), check.Equals, nil)
 	for _, campaign := range cs.Campaigns {
 		addPeopleEvents(c, campaign.Id, "test1@example.com", EventSent, EventClicked)
 	}
 	addPeopleEvents(c, cs.Campaigns[0].Id, "test2@example.com", EventSent)
 
 	// Campaign set filter only counts the set's campaigns.
-	people, err := GetPeopleStats(1, PeopleFilter{CampaignSetId: cs.Id})
+	people, err := GetPeopleStats(s.scope(), PeopleFilter{CampaignSetId: cs.Id})
 	c.Assert(err, check.Equals, nil)
 	c.Assert(personKeys(people), check.DeepEquals, []string{"test1@example.com", "test2@example.com"})
 	c.Assert(findPerson(c, people, "test1@example.com").Sent, check.Equals, int64(2))
 
 	// From after the solo launch excludes it.
-	people, err = GetPeopleStats(1, PeopleFilter{From: now.Add(-48 * time.Hour)})
+	people, err = GetPeopleStats(s.scope(), PeopleFilter{From: now.Add(-48 * time.Hour)})
 	c.Assert(err, check.Equals, nil)
 	c.Assert(personKeys(people), check.DeepEquals, []string{"test1@example.com", "test2@example.com"})
 
 	// To before the set launch keeps only the solo campaign.
-	people, err = GetPeopleStats(1, PeopleFilter{To: now.Add(-48 * time.Hour)})
+	people, err = GetPeopleStats(s.scope(), PeopleFilter{To: now.Add(-48 * time.Hour)})
 	c.Assert(err, check.Equals, nil)
 	c.Assert(personKeys(people), check.DeepEquals, []string{"test3@example.com"})
 
 	// Group filter keeps only the group's current members.
-	g := Group{Name: "Only Test2", UserId: 1}
+	g := Group{Name: "Only Test2", UserId: 1, TeamId: s.scope().TeamId}
 	g.Targets = []Target{{BaseRecipient: BaseRecipient{Email: "TEST2@example.com"}}}
 	c.Assert(PostGroup(&g), check.Equals, nil)
-	people, err = GetPeopleStats(1, PeopleFilter{GroupId: g.Id})
+	people, err = GetPeopleStats(s.scope(), PeopleFilter{GroupId: g.Id})
 	c.Assert(err, check.Equals, nil)
 	c.Assert(personKeys(people), check.DeepEquals, []string{"test2@example.com"})
 
-	// Another user's campaign set or group is not found.
-	foreignSet := CampaignSet{Name: "Foreign Set", UserId: 2}
+	// Another team's campaign set or group is not found.
+	b := s.newTeamScope(c, "B")
+	foreignSet := CampaignSet{Name: "Foreign Set", UserId: b.UserId, TeamId: b.TeamId}
 	c.Assert(db.Save(&foreignSet).Error, check.Equals, nil)
-	_, err = GetPeopleStats(1, PeopleFilter{CampaignSetId: foreignSet.Id})
+	_, err = GetPeopleStats(s.scope(), PeopleFilter{CampaignSetId: foreignSet.Id})
 	c.Assert(err, check.Equals, ErrPeopleFilterNotFound)
-	_, err = GetPeopleStats(2, PeopleFilter{GroupId: g.Id})
+	_, err = GetPeopleStats(b, PeopleFilter{GroupId: g.Id})
 	c.Assert(err, check.Equals, ErrPeopleFilterNotFound)
-	_, err = GetPersonTimeline(1, "test1@example.com", PeopleFilter{CampaignSetId: foreignSet.Id})
+	_, err = GetPersonTimeline(s.scope(), "test1@example.com", PeopleFilter{CampaignSetId: foreignSet.Id})
 	c.Assert(err, check.Equals, ErrPeopleFilterNotFound)
 }
 
-func (s *ModelsSuite) TestPeopleStatsUserScoped(c *check.C) {
+func (s *ModelsSuite) TestPeopleStatsTeamScoped(c *check.C) {
 	mine := s.postPeopleCampaign(c, "Mine", time.Now().UTC().Add(-time.Hour))
 	addPeopleEvents(c, mine.Id, "test1@example.com", EventSent)
 
-	// Hand a fresh set of dependencies to user 2 and launch a campaign there.
+	// Hand a fresh set of dependencies to team B and launch a campaign there.
+	b := s.newTeamScope(c, "B")
 	theirs := s.createCampaignDependencies(c)
 	theirs.Name = "Theirs"
 	for _, table := range []string{"groups", "templates", "pages", "smtp"} {
@@ -258,19 +261,19 @@ func (s *ModelsSuite) TestPeopleStatsUserScoped(c *check.C) {
 		case "smtp":
 			id = theirs.SMTP.Id
 		}
-		c.Assert(db.Table(table).Where("id = ?", id).Update("user_id", 2).Error, check.Equals, nil)
+		c.Assert(db.Table(table).Where("id = ?", id).Update("team_id", b.TeamId).Error, check.Equals, nil)
 	}
-	c.Assert(PostCampaign(&theirs, 2), check.Equals, nil)
+	c.Assert(PostCampaign(&theirs, b), check.Equals, nil)
 	addPeopleEvents(c, theirs.Id, "test1@example.com", EventSent, EventClicked)
 	addPeopleEvents(c, theirs.Id, "test2@example.com", EventSent)
 
-	people, err := GetPeopleStats(1, PeopleFilter{})
+	people, err := GetPeopleStats(s.scope(), PeopleFilter{})
 	c.Assert(err, check.Equals, nil)
 	c.Assert(personKeys(people), check.DeepEquals, []string{"test1@example.com"})
 	c.Assert(people[0].Sent, check.Equals, int64(1))
 	c.Assert(people[0].Clicked, check.Equals, int64(0))
 
-	people, err = GetPeopleStats(2, PeopleFilter{})
+	people, err = GetPeopleStats(b, PeopleFilter{})
 	c.Assert(err, check.Equals, nil)
 	c.Assert(personKeys(people), check.DeepEquals, []string{"test1@example.com", "test2@example.com"})
 }
@@ -278,7 +281,7 @@ func (s *ModelsSuite) TestPeopleStatsUserScoped(c *check.C) {
 func (s *ModelsSuite) TestPersonTimeline(c *check.C) {
 	first, second := s.twoPeopleCampaigns(c)
 
-	timeline, err := GetPersonTimeline(1, "Test1@Example.com", PeopleFilter{})
+	timeline, err := GetPersonTimeline(s.scope(), "Test1@Example.com", PeopleFilter{})
 	c.Assert(err, check.Equals, nil)
 	c.Assert(len(timeline), check.Equals, 2)
 	c.Assert(timeline[0].CampaignId, check.Equals, second.Id)
@@ -292,13 +295,13 @@ func (s *ModelsSuite) TestPersonTimeline(c *check.C) {
 		c.Assert(entry.Flags["sent"], check.Equals, true)
 	}
 
-	timeline, err = GetPersonTimeline(1, "nobody@example.com", PeopleFilter{})
+	timeline, err = GetPersonTimeline(s.scope(), "nobody@example.com", PeopleFilter{})
 	c.Assert(err, check.Equals, nil)
 	c.Assert(timeline, check.NotNil)
 	c.Assert(len(timeline), check.Equals, 0)
 
 	// test3 has a result row but was never sent, so has no timeline.
-	timeline, err = GetPersonTimeline(1, "test3@example.com", PeopleFilter{})
+	timeline, err = GetPersonTimeline(s.scope(), "test3@example.com", PeopleFilter{})
 	c.Assert(err, check.Equals, nil)
 	c.Assert(len(timeline), check.Equals, 0)
 }
@@ -309,7 +312,7 @@ func (s *ModelsSuite) postPeopleSMSCampaign(c *check.C, name string, launch time
 	campaign := s.createSMSCampaignDependencies(c)
 	campaign.Name = name
 	campaign.LaunchDate = launch
-	c.Assert(PostCampaign(&campaign, 1), check.Equals, nil)
+	c.Assert(PostCampaign(&campaign, s.scope()), check.Equals, nil)
 	return campaign
 }
 
@@ -337,18 +340,18 @@ func (s *ModelsSuite) TestPeopleStatsSMSWithEmailAndPhone(c *check.C) {
 		c.Assert(p.Phone, check.Equals, "+15551234567")
 	}
 
-	people, err := GetPeopleStats(1, PeopleFilter{})
+	people, err := GetPeopleStats(s.scope(), PeopleFilter{})
 	c.Assert(err, check.Equals, nil)
 	check1(people)
 
-	g := Group{Name: "Only Test1", UserId: 1}
+	g := Group{Name: "Only Test1", UserId: 1, TeamId: s.scope().TeamId}
 	g.Targets = []Target{{BaseRecipient: BaseRecipient{Email: "test1@example.com", Phone: "+15551234567"}}}
 	c.Assert(PostGroup(&g), check.Equals, nil)
-	people, err = GetPeopleStats(1, PeopleFilter{GroupId: g.Id})
+	people, err = GetPeopleStats(s.scope(), PeopleFilter{GroupId: g.Id})
 	c.Assert(err, check.Equals, nil)
 	check1(people)
 
-	timeline, err := GetPersonTimeline(1, "test1@example.com", PeopleFilter{})
+	timeline, err := GetPersonTimeline(s.scope(), "test1@example.com", PeopleFilter{})
 	c.Assert(err, check.Equals, nil)
 	c.Assert(len(timeline), check.Equals, 2)
 	c.Assert(timeline[0].CampaignId, check.Equals, sms.Id)
@@ -364,7 +367,7 @@ func (s *ModelsSuite) TestPeopleStatsOrphanPhoneEvents(c *check.C) {
 	addPeopleEvents(c, campaign.Id, "+15559999", EventSMSSent)
 	addPeopleEvents(c, campaign.Id, "gone@example.com", EventSent)
 
-	people, err := GetPeopleStats(1, PeopleFilter{})
+	people, err := GetPeopleStats(s.scope(), PeopleFilter{})
 	c.Assert(err, check.Equals, nil)
 	p := findPerson(c, people, "+15559999")
 	c.Assert(p.Phone, check.Equals, "+15559999")

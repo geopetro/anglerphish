@@ -185,6 +185,7 @@ function openSMSForm(template, mode, saveIdx) {
     $("#smsModalSubmit").unbind('click').click(function () {
         saveSMSTemplate(saveIdx)
     })
+    showInUse("#smsModal", "sms_template", mode == "edit" ? template.id : 0)
     var titles = { "new": "New SMS Template", "edit": "Edit SMS Template", "copy": "Copy SMS Template" }
     $("#smsTemplateModalLabel").text(titles[mode])
     $("#smsName").val(mode == "copy" ? "Copy of " + template.name : (template.name || ""))

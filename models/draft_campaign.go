@@ -11,6 +11,7 @@ import (
 type DraftCampaign struct {
 	Id                 int64       `json:"id"`
 	UserId             int64       `json:"-"`
+	TeamId             int64       `json:"-" gorm:"column:team_id"`
 	Name               string      `json:"name" sql:"not null"`
 	CreatedDate        time.Time   `json:"created_date"`
 	ModifiedDate       time.Time   `json:"modified_date"`
@@ -53,9 +54,10 @@ func (dc *DraftCampaign) Validate() error {
 
 // getDetails retrieves the related entities for a draft campaign
 func (dc *DraftCampaign) getDetails() error {
+	sc := Scope{TeamId: dc.TeamId, UserId: dc.UserId}
 	// Get the template
 	if dc.Type == "email" && dc.TemplateId != 0 {
-		t, err := GetTemplate(dc.TemplateId, dc.UserId)
+		t, err := GetTemplate(dc.TemplateId, sc)
 		if err != nil {
 			log.Error(err)
 			return err
@@ -65,7 +67,7 @@ func (dc *DraftCampaign) getDetails() error {
 
 	// Get the SMS template
 	if dc.Type == "sms" && dc.SMSTemplateId != 0 {
-		st, err := GetSMSTemplate(dc.SMSTemplateId, dc.UserId)
+		st, err := GetSMSTemplate(dc.SMSTemplateId, sc)
 		if err != nil {
 			log.Error(err)
 			return err
@@ -75,7 +77,7 @@ func (dc *DraftCampaign) getDetails() error {
 
 	// Get the page
 	if dc.PageId != 0 {
-		p, err := GetPage(dc.PageId, dc.UserId)
+		p, err := GetPage(dc.PageId, sc)
 		if err != nil {
 			log.Error(err)
 			return err
@@ -85,7 +87,7 @@ func (dc *DraftCampaign) getDetails() error {
 
 	// Get the sending profile
 	if dc.Type == "email" && dc.SMTPId != 0 {
-		s, err := GetSMTP(dc.SMTPId, dc.UserId)
+		s, err := GetSMTP(dc.SMTPId, sc)
 		if err != nil {
 			log.Error(err)
 			return err
@@ -95,7 +97,7 @@ func (dc *DraftCampaign) getDetails() error {
 
 	// Get the SMS sending profile
 	if dc.Type == "sms" && dc.SMSId != 0 {
-		s, err := GetSMS(dc.SMSId, dc.UserId)
+		s, err := GetSMS(dc.SMSId, sc)
 		if err != nil {
 			log.Error(err)
 			return err
@@ -118,25 +120,47 @@ func (dc *DraftCampaign) getDetails() error {
 // objects or group targets. Used when displaying draft campaigns in the edit UI.
 func (dc *DraftCampaign) getSummary() error {
 	if dc.Type == "email" && dc.TemplateId != 0 {
-		db.Select("id, name").Where("id = ? AND user_id = ?", dc.TemplateId, dc.UserId).First(&dc.Template)
+		db.Select("id, name").Where("id = ? AND team_id = ?", dc.TemplateId, dc.TeamId).First(&dc.Template)
 	}
 	if dc.Type == "sms" && dc.SMSTemplateId != 0 {
-		db.Select("id, name").Where("id = ? AND user_id = ?", dc.SMSTemplateId, dc.UserId).First(&dc.SMSTemplate)
+		db.Select("id, name").Where("id = ? AND team_id = ?", dc.SMSTemplateId, dc.TeamId).First(&dc.SMSTemplate)
 	}
 	if dc.PageId != 0 {
-		db.Select("id, name").Where("id = ? AND user_id = ?", dc.PageId, dc.UserId).First(&dc.Page)
+		db.Select("id, name").Where("id = ? AND team_id = ?", dc.PageId, dc.TeamId).First(&dc.Page)
 	}
 	if dc.Type == "email" && dc.SMTPId != 0 {
-		db.Select("id, name").Where("id = ? AND user_id = ?", dc.SMTPId, dc.UserId).First(&dc.SMTP)
+		db.Select("id, name").Where("id = ? AND team_id = ?", dc.SMTPId, dc.TeamId).First(&dc.SMTP)
 	}
 	if dc.Type == "sms" && dc.SMSId != 0 {
-		db.Select("id, name").Where("id = ? AND user_id = ?", dc.SMSId, dc.UserId).First(&dc.SMS)
+		db.Select("id, name").Where("id = ? AND team_id = ?", dc.SMSId, dc.TeamId).First(&dc.SMS)
 	}
 	gs, err := GetGroupsByDraftCampaignId(dc.Id)
 	if err != nil {
 		return err
 	}
 	dc.Groups = gs
+	return nil
+}
+
+// insertDraftCampaignGroups links a draft campaign to the team's groups,
+// picked by id or by a name only one of them has.
+func insertDraftCampaignGroups(tx *gorm.DB, draftID int64, groups []Group, s Scope) error {
+	for _, g := range groups {
+		gid, err := resolveRefID(tx, "groups", g.Id, g.Name, s, ErrGroupNotFound)
+		if err != nil {
+			return err
+		}
+		var n int
+		if err := tx.Table("groups").Where("id = ? AND team_id = ?", gid, s.TeamId).Count(&n).Error; err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrGroupNotFound
+		}
+		if err := tx.Exec("INSERT INTO draft_campaign_groups (draft_campaign_id, group_id) VALUES (?, ?)", draftID, gid).Error; err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -154,130 +178,4 @@ func GetGroupsByDraftCampaignId(id int64) ([]Group, error) {
 	}
 
 	return gs, nil
-}
-
-// PostDraftCampaignTx creates a draft campaign within a transaction
-func PostDraftCampaignTx(dc *DraftCampaign, uid int64, tx *gorm.DB) error {
-	// Set the campaign type if not specified
-	if dc.Type == "" {
-		dc.Type = "email"
-	}
-
-	// Validate the draft campaign
-	err := dc.Validate()
-	if err != nil {
-		return err
-	}
-
-	// Fill in the details
-	dc.UserId = uid
-	dc.CreatedDate = time.Now().UTC()
-	dc.ModifiedDate = dc.CreatedDate
-
-	// Look up and validate template if provided, but only store the ID
-	if dc.Template.Id != 0 {
-		t, err := GetTemplate(dc.Template.Id, uid)
-		if err != nil {
-			log.Errorf("Template ID %d not found or doesn't belong to user: %v", dc.Template.Id, err)
-			return err
-		}
-		// Only store the ID
-		dc.TemplateId = t.Id
-	}
-
-	// Look up and validate SMS template if provided, but only store the ID
-	if dc.SMSTemplate.Id != 0 {
-		st, err := GetSMSTemplate(dc.SMSTemplate.Id, uid)
-		if err != nil {
-			log.Errorf("SMS template ID %d not found or doesn't belong to user: %v", dc.SMSTemplate.Id, err)
-			return err
-		}
-		// Only store the ID
-		dc.SMSTemplateId = st.Id
-	}
-
-	// Look up and validate page if provided, but only store the ID
-	if dc.Page.Id != 0 {
-		p, err := GetPage(dc.Page.Id, uid)
-		if err != nil {
-			log.Errorf("Page ID %d not found or doesn't belong to user: %v", dc.Page.Id, err)
-			return err
-		}
-		// Only store the ID
-		dc.PageId = p.Id
-	}
-
-	// Look up and validate SMTP profile if provided, but only store the ID
-	if dc.SMTP.Id != 0 {
-		s, err := GetSMTP(dc.SMTP.Id, uid)
-		if err != nil {
-			log.Errorf("SMTP profile ID %d not found or doesn't belong to user: %v", dc.SMTP.Id, err)
-			return err
-		}
-		// Only store the ID
-		dc.SMTPId = s.Id
-	}
-
-	// Look up and validate SMS profile if provided, but only store the ID
-	if dc.SMS.Id != 0 {
-		s, err := GetSMS(dc.SMS.Id, uid)
-		if err != nil {
-			log.Errorf("SMS profile ID %d not found or doesn't belong to user: %v", dc.SMS.Id, err)
-			return err
-		}
-		// Only store the ID
-		dc.SMSId = s.Id
-	}
-
-	// Clear all nested objects to prevent GORM from trying to save them
-	// This is the key difference from the previous approach - we're not storing
-	// any objects at all, just the IDs
-	dc.Template = Template{}
-	dc.SMSTemplate = SMSTemplate{}
-	dc.Page = Page{}
-	dc.SMTP = SMTP{}
-	dc.SMS = SMS{}
-
-	// Disable GORM's automatic association saving
-	tx = tx.Set("gorm:save_associations", false)
-	tx = tx.Set("gorm:association_save_reference", false)
-
-	// Enable debug logging to see the SQL queries
-	debugTx := tx.Debug()
-
-	// Insert into the DB and get the ID
-	result := debugTx.Save(dc)
-	if result.Error != nil {
-		log.Error(result.Error)
-		return result.Error
-	}
-
-	// Get the ID from the result
-	var id int64
-	row := tx.Raw("SELECT last_insert_rowid()").Row()
-	err = row.Scan(&id)
-	if err != nil {
-		log.Error(err)
-		return err
-	}
-
-	// Set the ID in the struct
-	dc.Id = id
-
-	// Log the ID for debugging
-	log.Infof("Saved draft campaign with ID: %d", dc.Id)
-
-	// Save the group associations using direct SQL to avoid ID issues
-	for _, g := range dc.Groups {
-		// Create the association using the ID we just got
-		log.Infof("Creating group association for draft campaign ID: %d, group ID: %d", dc.Id, g.Id)
-		err = tx.Exec("INSERT INTO draft_campaign_groups (draft_campaign_id, group_id) VALUES (?, ?)",
-			dc.Id, g.Id).Error
-		if err != nil {
-			log.Error(err)
-			return err
-		}
-	}
-
-	return nil
 }

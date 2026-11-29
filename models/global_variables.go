@@ -1,12 +1,17 @@
 package models
 
-import "github.com/jinzhu/gorm"
+import (
+	"sort"
 
-// GlobalVariables holds server-wide template variable overrides for a user.
+	log "github.com/gophish/gophish/logger"
+	"github.com/jinzhu/gorm"
+)
+
+// GlobalVariables holds template variable overrides for a team.
 // When a field is non-empty it replaces the per-target value from groups
-// during template rendering for all campaigns.
+// during template rendering for all campaigns of the team.
 type GlobalVariables struct {
-	UserId    int64  `json:"-"    gorm:"column:user_id;primary_key"`
+	TeamId    int64  `json:"-"    gorm:"column:team_id;primary_key"`
 	FirstName string `json:"first_name" gorm:"column:first_name"`
 	LastName  string `json:"last_name"  gorm:"column:last_name"`
 	Email     string `json:"email"      gorm:"column:email"`
@@ -15,13 +20,13 @@ type GlobalVariables struct {
 	Custom    string `json:"custom"     gorm:"column:custom"`
 }
 
-// GetGlobalVariables returns the global variable overrides for the given user.
+// GetGlobalVariables returns the global variable overrides of the scope's team.
 // If no row exists yet an empty (all-fields-blank) struct is returned without error.
-func GetGlobalVariables(uid int64) (GlobalVariables, error) {
-	gv := GlobalVariables{UserId: uid}
-	err := db.Where("user_id = ?", uid).First(&gv).Error
+func GetGlobalVariables(s Scope) (GlobalVariables, error) {
+	gv := GlobalVariables{TeamId: s.TeamId}
+	err := db.Where("team_id = ?", s.TeamId).First(&gv).Error
 	if err == gorm.ErrRecordNotFound {
-		return GlobalVariables{UserId: uid}, nil
+		return GlobalVariables{TeamId: s.TeamId}, nil
 	}
 	return gv, err
 }
@@ -31,12 +36,15 @@ func (gv GlobalVariables) TableName() string {
 	return "global_variables"
 }
 
-// PutGlobalVariables upserts the global variable overrides for a user.
-// FirstOrCreate ensures the row exists before Save updates it.
-func PutGlobalVariables(gv *GlobalVariables, uid int64) error {
-	gv.UserId = uid
-	existing := &GlobalVariables{UserId: uid}
-	if err := db.FirstOrCreate(existing, GlobalVariables{UserId: uid}).Error; err != nil {
+// PutGlobalVariables upserts the global variable overrides of the scope's team.
+func PutGlobalVariables(gv *GlobalVariables, s Scope) error {
+	return putGlobalVariables(db, gv, s.TeamId)
+}
+
+func putGlobalVariables(tx *gorm.DB, gv *GlobalVariables, tid int64) error {
+	gv.TeamId = tid
+	existing := &GlobalVariables{TeamId: tid}
+	if err := tx.FirstOrCreate(existing, GlobalVariables{TeamId: tid}).Error; err != nil {
 		return err
 	}
 	existing.FirstName = gv.FirstName
@@ -45,7 +53,75 @@ func PutGlobalVariables(gv *GlobalVariables, uid int64) error {
 	existing.Phone = gv.Phone
 	existing.Position = gv.Position
 	existing.Custom = gv.Custom
-	return db.Save(existing).Error
+	return tx.Save(existing).Error
+}
+
+type legacyGlobalVariables struct {
+	UserId    int64
+	IsAdmin   int
+	FirstName string
+	LastName  string
+	Email     string
+	Phone     string
+	Position  string
+	Custom    string
+}
+
+func (l *legacyGlobalVariables) fields() []*string {
+	return []*string{&l.FirstName, &l.LastName, &l.Email, &l.Phone, &l.Position, &l.Custom}
+}
+
+var globalVariableFields = []string{"first_name", "last_name", "email", "phone", "position", "custom"}
+
+// MergeLegacyGlobalVariables folds the old per-user global variables into the
+// Default team. Per field, the lowest-id admin who set it wins, else the lowest-id user.
+func MergeLegacyGlobalVariables() error {
+	rows := []legacyGlobalVariables{}
+	err := db.Raw(`SELECT g.user_id, CASE WHEN r.slug = ? THEN 1 ELSE 0 END AS is_admin,
+		g.first_name, g.last_name, g.email, g.phone, g.position, g.custom
+		FROM global_variables_legacy g
+		LEFT JOIN users u ON u.id = g.user_id
+		LEFT JOIN roles r ON r.id = u.role_id`, RoleAdmin).Scan(&rows).Error
+	if err != nil || len(rows) == 0 {
+		return err
+	}
+	sort.SliceStable(rows, func(i, j int) bool {
+		if rows[i].IsAdmin != rows[j].IsAdmin {
+			return rows[i].IsAdmin > rows[j].IsAdmin
+		}
+		return rows[i].UserId < rows[j].UserId
+	})
+	merged := legacyGlobalVariables{}
+	out := merged.fields()
+	for _, r := range rows {
+		for i, v := range r.fields() {
+			switch {
+			case *v == "" || *v == *out[i]:
+			case *out[i] == "":
+				*out[i] = *v
+			default:
+				log.Warnf("Global variables merge: dropped %s=%q from user %d", globalVariableFields[i], *v, r.UserId)
+			}
+		}
+	}
+	t, err := GetDefaultTeam()
+	if err != nil {
+		return err
+	}
+	gv := GlobalVariables{
+		FirstName: merged.FirstName, LastName: merged.LastName, Email: merged.Email,
+		Phone: merged.Phone, Position: merged.Position, Custom: merged.Custom,
+	}
+	tx := db.Begin()
+	if err = putGlobalVariables(tx, &gv, t.Id); err != nil {
+		tx.Rollback()
+		return err
+	}
+	if err = tx.Exec("DELETE FROM global_variables_legacy").Error; err != nil {
+		tx.Rollback()
+		return err
+	}
+	return tx.Commit().Error
 }
 
 // ApplyTo overrides non-empty fields in r with the global variable values.

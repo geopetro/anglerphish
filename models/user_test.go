@@ -103,3 +103,50 @@ func (s *ModelsSuite) TestDeleteLastAdmin(c *check.C) {
 	// Verify that the admin wasn't deleted
 	s.verifyRoleCount(c, role.ID, 1)
 }
+
+func (s *ModelsSuite) TestDeleteUserKeepsTeamItems(c *check.C) {
+	x := s.newTeamScope(c, "A")
+	y := s.newMemberScope(c, x.TeamId, "Y")
+	tmpl := Template{Name: "T", Text: "hi", UserId: x.UserId, TeamId: x.TeamId}
+	c.Assert(PostTemplate(&tmpl), check.IsNil)
+	g := postScopedGroup(c, x, "Staff", "x@example.com")
+	camp := s.createScopedCampaignDependencies(c, x)
+	c.Assert(PostCampaign(&camp, x), check.IsNil)
+
+	c.Assert(DeleteUser(x.UserId), check.IsNil)
+
+	ms, err := GetUserMemberships(x.UserId)
+	c.Assert(err, check.IsNil)
+	c.Assert(ms, check.HasLen, 0)
+	_, err = GetUser(x.UserId)
+	c.Assert(err, check.Equals, gorm.ErrRecordNotFound)
+
+	ts, err := GetTemplates(y)
+	c.Assert(err, check.IsNil)
+	foundTemplate := false
+	for _, t := range ts {
+		foundTemplate = foundTemplate || t.Id == tmpl.Id
+	}
+	c.Assert(foundTemplate, check.Equals, true)
+	gs, err := GetGroups(y)
+	c.Assert(err, check.IsNil)
+	c.Assert(len(gs) >= 1, check.Equals, true)
+	foundGroup := false
+	for _, gr := range gs {
+		foundGroup = foundGroup || gr.Id == g.Id
+	}
+	c.Assert(foundGroup, check.Equals, true)
+	cs, err := GetCampaigns(y)
+	c.Assert(err, check.IsNil)
+	foundCampaign := false
+	for _, cm := range cs {
+		foundCampaign = foundCampaign || cm.Id == camp.Id
+	}
+	c.Assert(foundCampaign, check.Equals, true)
+
+	got, err := GetTemplate(tmpl.Id, y)
+	c.Assert(err, check.IsNil)
+	got.Name = "T2"
+	got.TeamId, got.UserId = y.TeamId, y.UserId
+	c.Assert(PutTemplate(&got), check.IsNil)
+}

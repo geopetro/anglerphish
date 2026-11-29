@@ -364,6 +364,7 @@ function edit(idx) {
     $("#html_editor").ckeditor();
     setupAutocomplete(CKEDITOR.instances.html_editor);
     loadSMSProfiles();
+    showInUse("#modal", "page", idx != -1 ? pages[idx].id : 0);
     
     var page = {};
     if (idx != -1) {

@@ -24,9 +24,10 @@ type SMSTestSuite struct {
 	admin     models.User
 }
 
-// setupRequestContext adds the user_id to the request context
+// setupRequestContext acts as the admin in the Default team
 func (s *SMSTestSuite) setupRequestContext(req *http.Request) *http.Request {
-	return ctx.Set(req, "user_id", s.admin.Id)
+	req = ctx.Set(req, "user_id", s.admin.Id)
+	return ctx.Set(req, "team_id", defaultScope().TeamId)
 }
 
 func (s *SMSTestSuite) SetupSuite() {
@@ -117,6 +118,7 @@ func (s *SMSTestSuite) TestSMSProfile() {
 			"auth_token": "test_token"
 		}`,
 		UserId: 1,
+		TeamId: defaultScope().TeamId,
 	}
 	err := models.PostSMS(&sms)
 	s.Nil(err)
@@ -195,6 +197,7 @@ func (s *SMSTestSuite) TestSendTestSMS() {
 			"auth_token": "test_token"
 		}`,
 		UserId: 1,
+		TeamId: defaultScope().TeamId,
 	}
 	err := models.PostSMS(&sms)
 	s.Nil(err)
@@ -204,6 +207,7 @@ func (s *SMSTestSuite) TestSendTestSMS() {
 		Name:   "Test SMS Template",
 		Text:   "Hello {{.FirstName}}, please check {{.URL}}",
 		UserId: 1,
+		TeamId: defaultScope().TeamId,
 	}
 	err = models.PostSMSTemplate(&template)
 	s.Nil(err)
@@ -213,6 +217,7 @@ func (s *SMSTestSuite) TestSendTestSMS() {
 		Name:   "Test Page",
 		HTML:   "<html>Test</html>",
 		UserId: 1,
+		TeamId: defaultScope().TeamId,
 	}
 	err = models.PostPage(&p)
 	s.Nil(err)
@@ -285,7 +290,7 @@ func createTwilioProfile(t *testing.T, tc *testContext) models.SMS {
 
 func storedTwilioToken(t *testing.T, id int64) string {
 	t.Helper()
-	s, err := models.GetSMS(id, 1)
+	s, err := models.GetSMS(id, defaultScope())
 	if err != nil {
 		t.Fatal(err)
 	}

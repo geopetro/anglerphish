@@ -305,6 +305,7 @@ function openTemplateForm(template, mode, saveIdx) {
         saveEmailTemplate(saveIdx)
     })
     initHtmlEditor()
+    showInUse("#emailModal", "template", mode == "edit" ? template.id : 0)
     var titles = { "new": "New Email Template", "edit": "Edit Email Template", "copy": "Copy Email Template" }
     $("#templateModalLabel").text(titles[mode])
     $("#name").val(mode == "copy" ? "Copy of " + template.name : (template.name || ""))

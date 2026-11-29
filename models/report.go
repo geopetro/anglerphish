@@ -12,6 +12,7 @@ import (
 type Report struct {
 	Id            int64      `json:"id" gorm:"column:id;primary_key;AUTO_INCREMENT"`
 	UserId        int64      `json:"user_id" gorm:"column:user_id"`
+	TeamId        int64      `json:"-" gorm:"column:team_id"`
 	CampaignIds   string     `json:"campaign_ids" gorm:"column:campaign_ids"` // JSON array
 	CampaignSetId *int64     `json:"campaign_set_id,omitempty" gorm:"column:campaign_set_id"`
 	Format        string     `json:"format" gorm:"column:format"`
@@ -88,10 +89,10 @@ func (r *Report) IsExpired() bool {
 	return time.Now().After(*r.ExpiresAt)
 }
 
-// GetReports returns all reports for a user
-func GetReports(uid int64) ([]Report, error) {
+// GetReports returns all reports of the scope's team
+func GetReports(s Scope) ([]Report, error) {
 	reports := []Report{}
-	err := db.Where("user_id = ?", uid).Order("created_at DESC").Find(&reports).Error
+	err := db.Where("team_id = ?", s.TeamId).Order("created_at DESC").Find(&reports).Error
 	if err != nil {
 		log.Error(err)
 		return reports, err
@@ -99,10 +100,10 @@ func GetReports(uid int64) ([]Report, error) {
 	return reports, nil
 }
 
-// GetReport returns a report by ID for a specific user
-func GetReport(id int64, uid int64) (Report, error) {
+// GetReport returns a report by ID in the scope's team
+func GetReport(id int64, s Scope) (Report, error) {
 	r := Report{}
-	err := db.Where("id = ? AND user_id = ?", id, uid).First(&r).Error
+	err := db.Where("id = ? AND team_id = ?", id, s.TeamId).First(&r).Error
 	if err != nil {
 		log.Error(err)
 	}
@@ -111,6 +112,7 @@ func GetReport(id int64, uid int64) (Report, error) {
 
 // PostReport creates a new report in the database
 func PostReport(r *Report) error {
+	r.Id = 0
 	// Set defaults
 	if r.Status == "" {
 		r.Status = ReportStatusQueued
@@ -143,9 +145,9 @@ func PutReport(r *Report) error {
 	return err
 }
 
-// DeleteReport deletes a report by ID for a specific user
-func DeleteReport(id int64, uid int64) error {
-	err := db.Where("id = ? AND user_id = ?", id, uid).Delete(&Report{}).Error
+// DeleteReport deletes a report by ID in the scope's team
+func DeleteReport(id int64, s Scope) error {
+	err := db.Where("id = ? AND team_id = ?", id, s.TeamId).Delete(&Report{}).Error
 	if err != nil {
 		log.Error(err)
 	}
@@ -275,8 +277,8 @@ func GetExpiredReports() ([]Report, error) {
 	return expired, err
 }
 
-// GetReportStats returns statistics about reports for a user
-func GetReportStats(uid int64) (map[string]int, error) {
+// GetReportStats returns statistics about reports of the scope's team
+func GetReportStats(s Scope) (map[string]int, error) {
 	stats := map[string]int{
 		"total":                0,
 		ReportStatusQueued:     0,
@@ -291,7 +293,7 @@ func GetReportStats(uid int64) (map[string]int, error) {
 	}
 	var counts []statusCount
 	err := db.Model(&Report{}).Select("status, COUNT(*) as count").
-		Where("user_id = ?", uid).
+		Where("team_id = ?", s.TeamId).
 		Group("status").
 		Scan(&counts).Error
 	if err != nil {

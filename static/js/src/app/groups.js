@@ -393,6 +393,10 @@ var toggleLock = function (id) {
                .find('i')
                .removeClass('fa-lock fa-unlock-alt')
                .addClass(locked ? 'fa-lock' : 'fa-unlock-alt')
+            if (locked && !canSend()) {
+                btn.prop('disabled', true).css('pointer-events', 'none')
+                   .wrap("<span class='d-inline-block' style='display:inline-block' tabindex='0' title='Only operators can unlock a group'></span>")
+            }
             var row = btn.closest('tr')
             var nameCell = row.find('td:first')
             var plainName = nameCell.text().trim()
@@ -551,6 +555,7 @@ function load() {
                     var lockIcon = group.locked ? 'fa-lock' : 'fa-unlock-alt'
                     var lockTitle = group.locked ? 'Unlock group' : 'Lock group'
                     var lockBtnClass = group.locked ? 'btn-warning' : 'btn-default'
+                    var lockBlocked = group.locked && !canSend()
                     var nameCell = group.locked
                         ? "<i class='fa fa-lock' style='margin-right:5px;color:#e6a817;' title='Locked — not available in campaign pickers'></i>" + escapeHtml(group.name)
                         : escapeHtml(group.name)
@@ -565,9 +570,9 @@ function load() {
                     <button class='btn btn-primary' onclick='downloadGroup(" + group.id + ")'>\
                     <i class='fa fa-download'></i>\
                     </button>\
-                    <button class='btn " + lockBtnClass + "' onclick='toggleLock(" + group.id + ")' title='" + lockTitle + "'>\
+                    " + (lockBlocked ? "<span class='d-inline-block' style='display:inline-block' tabindex='0' title='Only operators can unlock a group'>" : "") + "<button class='btn " + lockBtnClass + "' onclick='toggleLock(" + group.id + ")' title='" + lockTitle + "'" + (lockBlocked ? " disabled style='pointer-events:none'" : "") + ">\
                     <i class='fa " + lockIcon + "'></i>\
-                    </button>\
+                    </button>" + (lockBlocked ? "</span>" : "") + "\
                     <button class='btn btn-danger' onclick='deleteGroup(" + group.id + ")'>\
                     <i class='fa fa-trash-o'></i>\
                     </button></div>"

@@ -159,7 +159,7 @@ func (js *JobService) processReport(ctx context.Context, report models.Report) {
 	if err != nil || !claimed {
 		return
 	}
-	log.Infof("Processing report %d for user %d", report.Id, report.UserId)
+	log.Infof("Processing report %d for team %d", report.Id, report.TeamId)
 
 	settings := js.settings()
 	jobCtx, cancel := context.WithTimeout(ctx, settings.JobTimeout)
@@ -195,14 +195,15 @@ func (js *JobService) generateReport(ctx context.Context, report models.Report, 
 
 	var data *ReportData
 	var err error
+	sc := models.Scope{TeamId: report.TeamId, UserId: report.UserId}
 	if report.CampaignSetId != nil {
-		data, err = FetchCampaignSetData(*report.CampaignSetId, report.UserId)
+		data, err = FetchCampaignSetData(*report.CampaignSetId, sc)
 	} else {
 		campaignIDs, perr := report.GetCampaignIdsSlice()
 		if perr != nil {
 			return fmt.Errorf("error parsing campaign IDs: %v", perr)
 		}
-		validation, verr := ValidateCampaignData(campaignIDs, report.UserId)
+		validation, verr := ValidateCampaignData(campaignIDs, sc)
 		if verr != nil {
 			return fmt.Errorf("error validating campaigns: %v", verr)
 		}
@@ -216,7 +217,7 @@ func (js *JobService) generateReport(ctx context.Context, report models.Report, 
 		for _, warning := range validation.Warnings {
 			log.Warnf("Report %d: %s", report.Id, warning)
 		}
-		data, err = FetchCampaignData(campaignIDs, report.UserId)
+		data, err = FetchCampaignData(campaignIDs, sc)
 	}
 	if err != nil {
 		return err
@@ -273,8 +274,8 @@ func truncate(s string, max int) string {
 }
 
 // GetJobStatus returns the current status of a job
-func (js *JobService) GetJobStatus(reportId int64, userId int64) (*JobStatus, error) {
-	report, err := models.GetReport(reportId, userId)
+func (js *JobService) GetJobStatus(reportId int64, sc models.Scope) (*JobStatus, error) {
+	report, err := models.GetReport(reportId, sc)
 	if err != nil {
 		return nil, err
 	}
@@ -308,10 +309,11 @@ func (js *JobService) GetJobStatus(reportId int64, userId int64) (*JobStatus, er
 	return status, nil
 }
 
-func (js *JobService) newReport(userId int64, campaignIds []int64, format ReportFormat, options ReportOptions) (models.Report, error) {
+func (js *JobService) newReport(sc models.Scope, campaignIds []int64, format ReportFormat, options ReportOptions) (models.Report, error) {
 	expiresAt := time.Now().UTC().Add(js.settings().Retention)
 	report := models.Report{
-		UserId:    userId,
+		UserId:    sc.UserId,
+		TeamId:    sc.TeamId,
 		Format:    string(format),
 		Status:    models.ReportStatusQueued,
 		ExpiresAt: &expiresAt,
@@ -328,23 +330,23 @@ func (js *JobService) newReport(userId int64, campaignIds []int64, format Report
 }
 
 // QueueReport creates a new report job for individual campaigns
-func (js *JobService) QueueReport(userId int64, campaignIds []int64, format ReportFormat, options ReportOptions) (int64, error) {
-	report, err := js.newReport(userId, campaignIds, format, options)
+func (js *JobService) QueueReport(sc models.Scope, campaignIds []int64, format ReportFormat, options ReportOptions) (int64, error) {
+	report, err := js.newReport(sc, campaignIds, format, options)
 	if err != nil {
 		return 0, err
 	}
 	if err := models.PostReport(&report); err != nil {
 		return 0, fmt.Errorf("error creating report: %v", err)
 	}
-	log.Infof("Queued report %d for user %d with %d campaigns", report.Id, userId, len(campaignIds))
+	log.Infof("Queued report %d for team %d with %d campaigns", report.Id, sc.TeamId, len(campaignIds))
 	js.notify()
 	return report.Id, nil
 }
 
 // QueueCampaignSetReport creates a new report job for a campaign set.
 // campaignIds records the set's campaigns at queue time (for display).
-func (js *JobService) QueueCampaignSetReport(userId, campaignSetId int64, campaignIds []int64, format ReportFormat, options ReportOptions) (int64, error) {
-	report, err := js.newReport(userId, campaignIds, format, options)
+func (js *JobService) QueueCampaignSetReport(sc models.Scope, campaignSetId int64, campaignIds []int64, format ReportFormat, options ReportOptions) (int64, error) {
+	report, err := js.newReport(sc, campaignIds, format, options)
 	if err != nil {
 		return 0, err
 	}
@@ -352,7 +354,7 @@ func (js *JobService) QueueCampaignSetReport(userId, campaignSetId int64, campai
 	if err := models.PostReport(&report); err != nil {
 		return 0, fmt.Errorf("error creating report: %v", err)
 	}
-	log.Infof("Queued campaign set report %d for user %d, campaign set %d", report.Id, userId, campaignSetId)
+	log.Infof("Queued campaign set report %d for team %d, campaign set %d", report.Id, sc.TeamId, campaignSetId)
 	js.notify()
 	return report.Id, nil
 }
@@ -375,7 +377,7 @@ func (js *JobService) CleanupExpiredReports() int {
 				continue
 			}
 		}
-		if err := models.DeleteReport(report.Id, report.UserId); err != nil {
+		if err := models.DeleteReport(report.Id, models.Scope{TeamId: report.TeamId}); err != nil {
 			log.Errorf("Error deleting expired report %d: %v", report.Id, err)
 			continue
 		}

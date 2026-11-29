@@ -1,4 +1,55 @@
 let users = []
+let teams = []
+let teamsLoaded = false
+let teamDetail = null
+
+const isAdminRole = () => $("#role").val() == "admin"
+
+let userTeams = []
+
+const teamName = (id) => {
+    let t = teams.find((x) => x.id == id)
+    return t ? t.name : "Team " + id
+}
+
+const renderUserTeams = () => {
+    let admin = isAdminRole()
+    let tags = userTeams.map((m) => {
+        let label = admin ? "Admin" : (m.role == "builder" ? "Builder" : "Operator")
+        return "<li class='select2-selection__choice user-team-tag'>" +
+            "<span class='select2-selection__choice__remove remove_user_team' role='presentation' data-team-id='" + m.team_id + "'>&times;</span>" +
+            escapeHtml(teamName(m.team_id)) + " &middot; " + label + "</li>"
+    }).join("")
+    $("#userTeamTags").html(tags || "<li class='user-team-empty text-muted'>No teams yet</li>")
+    let used = {}
+    $.each(userTeams, (i, m) => { used[m.team_id] = true })
+    let opts = teams.filter((t) => !used[t.id]).map((t) => "<option value='" + t.id + "'>" + escapeHtml(t.name) + "</option>").join("")
+    $("#userTeamPick").html(opts || "<option value=''>All teams added</option>")
+    $("#userTeamPick, #userTeamRole, #addUserTeam").prop("disabled", opts == "")
+    $("#userTeamRoleCol").toggle(!admin)
+    $("#userTeamPickCol").toggleClass("col-xs-6", !admin).toggleClass("col-xs-10", admin)
+}
+
+const addUserTeam = (teamId, role) => {
+    teamId = parseInt(teamId, 10)
+    if (isNaN(teamId) || userTeams.some((m) => m.team_id == teamId)) {
+        return
+    }
+    userTeams.push({team_id: teamId, role: role == "builder" ? "builder" : "operator"})
+    renderUserTeams()
+}
+
+const defaultTeamId = () => {
+    let def = teams.find((t) => t.is_default)
+    return def ? def.id : (teams[0] ? teams[0].id : null)
+}
+
+const collectUserTeams = () => userTeams.map((m) => ({team_id: m.team_id, role: m.role}))
+
+const toggleAdminNote = () => {
+    $("#adminTeamsNote").toggleClass("hidden", !isAdminRole())
+    renderUserTeams()
+}
 
 // Save attempts to POST or PUT to /users/
 const save = (id) => {
@@ -13,6 +64,9 @@ const save = (id) => {
         role: $("#role").val(),
         password_change_required: $("#force_password_change_checkbox").prop('checked'),
         account_locked: $("#account_locked_checkbox").prop('checked')
+    }
+    if (teamsLoaded) {
+        user.teams = collectUserTeams()
     }
     // Submit the user
     if (id != -1) {
@@ -53,6 +107,9 @@ const dismiss = () => {
     $("#force_password_change_checkbox").prop('checked', true)
     $("#account_locked_checkbox").prop('checked', false)
     $("#modal\\.flashes").empty()
+    userTeams = []
+    renderUserTeams()
+    $("#adminTeamsNote").addClass("hidden")
 }
 
 const edit = (id) => {
@@ -61,10 +118,14 @@ const edit = (id) => {
         save(id)
     })
     $("#role").select2()
+    $("#teamsLoadError").toggleClass("hidden", teamsLoaded)
+    $("#userTeamPicker").toggle(teamsLoaded)
     if (id == -1) {
         $("#userModalLabel").text("New User")
         $("#role").val("user")
         $("#role").trigger("change")
+        userTeams = []
+        addUserTeam(defaultTeamId(), "operator")
     } else {
         $("#userModalLabel").text("Edit User")
         api.userId.get(id)
@@ -74,6 +135,11 @@ const edit = (id) => {
                 $("#role").trigger("change")
                 $("#force_password_change_checkbox").prop('checked', user.password_change_required)
                 $("#account_locked_checkbox").prop('checked', user.account_locked)
+                userTeams = []
+                $.each(user.teams || [], (i, m) => {
+                    addUserTeam(m.team_id, m.role)
+                })
+                renderUserTeams()
                 if (user.username == "admin") {
                     $("#username").attr("disabled", true);
                 }
@@ -185,6 +251,165 @@ const impersonate = (id) => {
       })
 }
 
+const memberUsername = (userId) => {
+    let u = users.find((x) => x.id == userId)
+    return u ? u.username : "deleted user"
+}
+
+const renderTeamMembers = () => {
+    let tags = (teamDetail.members || []).map((m) => {
+        let label = m.is_admin ? "Admin" : (m.role == "builder" ? "Builder" : "Operator")
+        let title = m.is_admin ? " title='Admins can do everything in every workspace'" : ""
+        return "<li class='select2-selection__choice user-team-tag'" + title + ">" +
+            "<span class='select2-selection__choice__remove remove_team_member' role='presentation' data-user-id='" + m.user_id + "'>&times;</span>" +
+            escapeHtml(memberUsername(m.user_id)) + " &middot; " + label + "</li>"
+    }).join("")
+    $("#teamMemberTags").html(tags || "<li class='user-team-empty text-muted'>No members yet</li>")
+    let inTeam = {}
+    $.each(teamDetail.members || [], (i, m) => { inTeam[m.user_id] = true })
+    let opts = users.filter((u) => !inTeam[u.id]).map((u) => "<option value='" + u.id + "'>" + escapeHtml(u.username) + "</option>").join("")
+    $("#teamAddUser").html(opts || "<option value=''>All users added</option>")
+    $("#teamAddUser, #teamAddRole, #teamAddMember").prop("disabled", opts == "")
+    updateTeamRolePicker()
+}
+
+const updateTeamRolePicker = () => {
+    let u = users.find((x) => x.id == $("#teamAddUser").val())
+    let admin = !!u && u.role && u.role.slug == "admin"
+    $("#teamAddRoleCol").toggle(!admin)
+    $("#teamAddUserCol").toggleClass("col-xs-6", !admin).toggleClass("col-xs-10", admin)
+}
+
+const teamModalError = (message) => {
+    $("#teamModal\\.flashes").empty().append("<div style=\"text-align:center\" class=\"alert alert-danger\">" +
+        "<i class=\"fa fa-exclamation-circle\"></i> " + escapeHtml(message) + "</div>")
+}
+
+const refreshTeamDetail = () => {
+    api.teamId.get(teamDetail.team.id)
+        .success((data) => {
+            teamDetail = data
+            renderTeamMembers()
+            loadTeams()
+        })
+        .error((data) => {
+            teamModalError(data.responseJSON.message)
+        })
+}
+
+const editTeam = (id) => {
+    $("#teamModal\\.flashes").empty()
+    teamDetail = null
+    $("#teamModalSubmit").unbind('click').click(() => {
+        saveTeam(id)
+    })
+    if (id == -1) {
+        $("#teamModalLabel").text("New Team")
+        $("#teamName").val("")
+        $("#teamMembersSection").addClass("hidden")
+    } else {
+        $("#teamModalLabel").text("Edit Team")
+        $("#teamMembersSection").removeClass("hidden")
+        api.teamId.get(id)
+            .success((data) => {
+                teamDetail = data
+                $("#teamName").val(data.team.name)
+                renderTeamMembers()
+            })
+            .error(() => {
+                teamModalError("Error fetching team")
+            })
+    }
+}
+
+const saveTeam = (id) => {
+    let name = $("#teamName").val()
+    let req = id == -1 ? api.teams.post({ name: name }) : api.teamId.put({ id: parseInt(id, 10), name: name })
+    req.success(() => {
+        successFlash("Team " + escapeHtml(name) + " saved successfully!")
+        loadTeams()
+        $("#teamModal").modal('hide')
+    })
+    .error((data) => {
+        teamModalError(data.responseJSON.message)
+    })
+}
+
+const deleteTeam = (id) => {
+    let team = teams.find((x) => x.id == id)
+    if (!team) {
+        return
+    }
+    Swal.fire({
+        title: "Are you sure?",
+        text: "This will delete the team " + escapeHtml(team.name) + ".",
+        type: "warning",
+        animation: false,
+        showCancelButton: true,
+        confirmButtonText: "Delete",
+        confirmButtonColor: "#428bca",
+        reverseButtons: true,
+        allowOutsideClick: false,
+        preConfirm: function () {
+            return new Promise((resolve, reject) => {
+                api.teamId.delete(id)
+                    .success(() => {
+                        resolve()
+                    })
+                    .error((data) => {
+                        reject(data.responseJSON.message)
+                    })
+            })
+            .catch(error => {
+                Swal.showValidationMessage(error)
+            })
+        }
+    }).then(function (result) {
+        if (result.value) {
+            Swal.fire('Team Deleted!', "The team " + escapeHtml(team.name) + " has been deleted.", 'success')
+            loadTeams()
+        }
+    })
+}
+
+const loadTeams = () => {
+    $("#teamTable").hide()
+    $("#teamLoading").show()
+    api.teams.get()
+        .success((ts) => {
+            teams = ts
+            teamsLoaded = ts.length > 0
+            $("#teamLoading").hide()
+            $("#teamTable").show()
+            let teamTable = $("#teamTable").DataTable({
+                destroy: true,
+                columnDefs: [{
+                    orderable: false,
+                    targets: "no-sort"
+                }]
+            });
+            teamTable.clear();
+            let teamRows = []
+            $.each(teams, (i, team) => {
+                teamRows.push([
+                    escapeHtml(team.name) + (team.is_default ? " <span class='label label-default'>Default</span>" : ""),
+                    team.member_count,
+                    team.campaign_count,
+                    "<div class='pull-right'>" +
+                    "<button class='btn btn-primary edit_team_button' data-toggle='modal' data-backdrop='static' data-target='#teamModal' data-team-id='" + team.id + "'>" +
+                    "<i class='fa fa-pencil'></i></button> " +
+                    "<button class='btn btn-danger delete_team_button' data-team-id='" + team.id + "'>" +
+                    "<i class='fa fa-trash-o'></i></button></div>"
+                ])
+            })
+            teamTable.rows.add(teamRows).draw();
+        })
+        .error(() => {
+            $("#teamLoading").hide()
+            errorFlash("Error fetching teams")
+        })
+}
+
 const load = () => {
     $("#userTable").hide()
     $("#loading").show()
@@ -231,6 +456,7 @@ const load = () => {
 }
 
 $(document).ready(function () {
+    loadTeams()
     load()
     // Setup the event listeners
     $("#modal").on("hide.bs.modal", function () {
@@ -253,6 +479,41 @@ $(document).ready(function () {
     })
     $("#new_button").on("click", function () {
         edit(-1)
+    })
+    $("#role").on("change", toggleAdminNote)
+    $("#addUserTeam").on("click", function () {
+        addUserTeam($("#userTeamPick").val(), isAdminRole() ? "operator" : $("#userTeamRole").val())
+    })
+    $("#userTeamTags").on("click", ".remove_user_team", function () {
+        let id = parseInt($(this).attr("data-team-id"), 10)
+        userTeams = userTeams.filter((m) => m.team_id != id)
+        renderUserTeams()
+    })
+    $("#new_team_button").on("click", function () {
+        editTeam(-1)
+    })
+    $("#teamTable").on('click', '.edit_team_button', function () {
+        editTeam($(this).attr('data-team-id'))
+    })
+    $("#teamTable").on('click', '.delete_team_button', function () {
+        deleteTeam($(this).attr('data-team-id'))
+    })
+    $("#teamAddMember").on("click", function () {
+        let uid = $("#teamAddUser").val()
+        if (!uid || !teamDetail) {
+            return
+        }
+        let u = users.find((x) => x.id == uid)
+        let admin = u && u.role && u.role.slug == "admin"
+        api.teamId.putMember(teamDetail.team.id, parseInt(uid, 10), admin ? "operator" : $("#teamAddRole").val())
+            .success(refreshTeamDetail)
+            .error((data) => teamModalError(data.responseJSON.message))
+    })
+    $("#teamAddUser").on("change", updateTeamRolePicker)
+    $("#teamMemberTags").on("click", ".remove_team_member", function () {
+        api.teamId.deleteMember(teamDetail.team.id, $(this).attr("data-user-id"))
+            .success(refreshTeamDetail)
+            .error((data) => teamModalError(data.responseJSON.message))
     })
     $("#userTable").on('click', '.edit_button', function (e) {
         edit($(this).attr('data-user-id'))

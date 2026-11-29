@@ -16,6 +16,7 @@ import (
 type SMSLog struct {
 	Id          int64     `json:"-"`
 	UserId      int64     `json:"-"`
+	TeamId      int64     `json:"-" gorm:"column:team_id"`
 	CampaignId  int64     `json:"campaign_id"`
 	RId         string    `json:"id"`
 	SendDate    time.Time `json:"send_date"`
@@ -129,7 +130,7 @@ func (s *SMSLog) Generate() (string, error) {
 	}
 
 	recipientForTemplate := result.BaseRecipient
-	if gv, gvErr := GetGlobalVariables(s.UserId); gvErr == nil {
+	if gv, gvErr := GetGlobalVariables(Scope{TeamId: s.TeamId, UserId: s.UserId}); gvErr == nil {
 		gv.ApplyTo(&recipientForTemplate)
 	}
 	// Create the SMS template context with proper URL formatting
@@ -207,7 +208,7 @@ func (s *SMSLog) getCampaign() (Campaign, error) {
 		return *s.cachedCampaign, nil
 	}
 
-	campaign, err := GetCampaignSMSContext(s.CampaignId, s.UserId)
+	campaign, err := GetCampaignSMSContext(s.CampaignId, Scope{TeamId: s.TeamId, UserId: s.UserId})
 	if err != nil {
 		return campaign, err
 	}
@@ -266,8 +267,8 @@ func UnlockAllSMSLogs() error {
 // ResendFailedSMSInCampaign re-queues all results in Error or Retrying status
 // for the given SMS campaign by replacing existing SMSLog rows and resetting
 // their status to StatusSending. Returns the number of messages re-queued.
-func ResendFailedSMSInCampaign(cid, uid int64) (int, error) {
-	c, err := GetCampaign(cid, uid)
+func ResendFailedSMSInCampaign(cid int64, sc Scope) (int, error) {
+	c, err := GetCampaign(cid, sc)
 	if err != nil {
 		return 0, err
 	}
@@ -299,7 +300,8 @@ func ResendFailedSMSInCampaign(cid, uid int64) (int, error) {
 		}
 
 		s := SMSLog{
-			UserId:      uid,
+			UserId:      c.UserId,
+			TeamId:      c.TeamId,
 			CampaignId:  cid,
 			RId:         r.RId,
 			SendDate:    time.Now().UTC(),
@@ -333,8 +335,8 @@ func ResendFailedSMSInCampaign(cid, uid int64) (int, error) {
 
 // ResendFailedSMS re-queues a single failed SMS result (identified by rid)
 // within the given campaign for re-sending. Works for both Error and Retrying results.
-func ResendFailedSMS(cid int64, rid string, uid int64) error {
-	c, err := GetCampaign(cid, uid)
+func ResendFailedSMS(cid int64, rid string, sc Scope) error {
+	c, err := GetCampaign(cid, sc)
 	if err != nil {
 		return err
 	}
@@ -365,7 +367,8 @@ func ResendFailedSMS(cid int64, rid string, uid int64) error {
 	}
 
 	s := SMSLog{
-		UserId:      uid,
+		UserId:      c.UserId,
+		TeamId:      c.TeamId,
 		CampaignId:  cid,
 		RId:         r.RId,
 		SendDate:    time.Now().UTC(),

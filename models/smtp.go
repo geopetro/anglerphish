@@ -36,7 +36,8 @@ func (d *Dialer) Dial() (mailer.Sender, error) {
 // SMTP contains the attributes needed to handle the sending of campaign emails
 type SMTP struct {
 	Id               int64     `json:"id" gorm:"column:id; primary_key:yes"`
-	UserId           int64     `json:"-" gorm:"column:user_id"`
+	UserId           int64     `json:"created_by" gorm:"column:user_id"`
+	TeamId           int64     `json:"-" gorm:"column:team_id"`
 	Interface        string    `json:"interface_type" gorm:"column:interface_type"`
 	Name             string    `json:"name"`
 	Host             string    `json:"host"`
@@ -86,6 +87,9 @@ type Header struct {
 // ErrFromAddressNotSpecified is thrown when there is no "From" address
 // specified in the SMTP configuration
 var ErrFromAddressNotSpecified = errors.New("No From Address specified")
+
+// ErrSMTPNameInUse is returned when another SMTP profile of the team has the name.
+var ErrSMTPNameInUse = errors.New("SMTP name already in use")
 
 // ErrInvalidFromAddress is thrown when the SMTP From field in the sending
 // profiles containes a value that is not an email address
@@ -176,10 +180,10 @@ func (s *SMTP) GetDialer() (mailer.Dialer, error) {
 	return &Dialer{d}, err
 }
 
-// GetSMTPs returns the SMTPs owned by the given user.
-func GetSMTPs(uid int64) ([]SMTP, error) {
+// GetSMTPs returns the SMTPs of the scope's team.
+func GetSMTPs(sc Scope) ([]SMTP, error) {
 	ss := []SMTP{}
-	err := db.Where("user_id=?", uid).Find(&ss).Error
+	err := db.Where("team_id=?", sc.TeamId).Find(&ss).Error
 	if err != nil {
 		log.Error(err)
 		return ss, err
@@ -194,10 +198,10 @@ func GetSMTPs(uid int64) ([]SMTP, error) {
 	return ss, nil
 }
 
-// GetSMTP returns the SMTP, if it exists, specified by the given id and user_id.
-func GetSMTP(id int64, uid int64) (SMTP, error) {
+// GetSMTP returns the SMTP with the given id in the scope's team.
+func GetSMTP(id int64, sc Scope) (SMTP, error) {
 	s := SMTP{}
-	err := db.Where("user_id=? and id=?", uid, id).Find(&s).Error
+	err := db.Where("team_id=? and id=?", sc.TeamId, id).Find(&s).Error
 	if err != nil {
 		log.Error(err)
 		return s, err
@@ -210,10 +214,10 @@ func GetSMTP(id int64, uid int64) (SMTP, error) {
 	return s, err
 }
 
-// GetSMTPByName returns the SMTP, if it exists, specified by the given name and user_id.
-func GetSMTPByName(n string, uid int64) (SMTP, error) {
+// GetSMTPByName returns the SMTP with the given name in the scope's team.
+func GetSMTPByName(n string, sc Scope) (SMTP, error) {
 	s := SMTP{}
-	err := db.Where("user_id=? and name=?", uid, n).Find(&s).Error
+	err := db.Where("team_id=? and name=?", sc.TeamId, n).Find(&s).Error
 	if err != nil {
 		log.Error(err)
 		return s, err
@@ -227,9 +231,16 @@ func GetSMTPByName(n string, uid int64) (SMTP, error) {
 
 // PostSMTP creates a new SMTP in the database.
 func PostSMTP(s *SMTP) error {
+	s.Id = 0
+	for i := range s.Headers {
+		s.Headers[i].Id = 0
+	}
 	err := s.Validate()
 	if err != nil {
 		log.Error(err)
+		return err
+	}
+	if err := checkNameFree("smtp", s.Name, Scope{TeamId: s.TeamId}, 0, ErrSMTPNameInUse); err != nil {
 		return err
 	}
 	if err := s.prepareDMISecret(nil); err != nil {
@@ -253,9 +264,12 @@ func PostSMTP(s *SMTP) error {
 	return err
 }
 
-// PutSMTP edits an existing SMTP in the database.
+// PutSMTP edits an existing SMTP of s.TeamId. The creator is kept.
 // Per the PUT Method RFC, it presumes all data for a SMTP is provided.
 func PutSMTP(s *SMTP) error {
+	for i := range s.Headers {
+		s.Headers[i].Id = 0
+	}
 	err := s.Validate()
 	if err != nil {
 		log.Error(err)
@@ -263,22 +277,29 @@ func PutSMTP(s *SMTP) error {
 	}
 	stored := &SMTP{}
 	var prev []SMTP
-	if err := db.Where("id=? AND user_id=?", s.Id, s.UserId).Limit(1).Find(&prev).Error; err != nil {
+	if err := db.Where("id=? AND team_id=?", s.Id, s.TeamId).Limit(1).Find(&prev).Error; err != nil {
 		log.Error(err)
 		return err
 	}
-	if len(prev) > 0 && s.IsDMI() {
+	if len(prev) == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	s.UserId = prev[0].UserId
+	if err := checkNameFree("smtp", s.Name, Scope{TeamId: s.TeamId}, s.Id, ErrSMTPNameInUse); err != nil {
+		return err
+	}
+	if s.IsDMI() {
 		stored = &prev[0]
 	}
 	// The form never receives the password, so an empty one means keep it, unless the username was cleared.
-	if s.Password == "" && s.Username != "" && len(prev) > 0 {
+	if s.Password == "" && s.Username != "" {
 		s.Password = prev[0].Password
 	}
 	if err := s.prepareDMISecret(stored); err != nil {
 		log.Error(err)
 		return err
 	}
-	err = db.Where("id=?", s.Id).Save(s).Error
+	err = db.Where("id=? AND team_id=?", s.Id, s.TeamId).Save(s).Error
 	if err != nil {
 		log.Error(err)
 	}
@@ -300,16 +321,18 @@ func PutSMTP(s *SMTP) error {
 	return err
 }
 
-// DeleteSMTP deletes an existing SMTP in the database.
-// An error is returned if a SMTP with the given user id and SMTP id is not found.
-func DeleteSMTP(id int64, uid int64) error {
+// DeleteSMTP deletes an existing SMTP of the scope's team.
+func DeleteSMTP(id int64, sc Scope) error {
+	if _, err := teamRowCreator("smtp", id, sc.TeamId); err != nil {
+		return err
+	}
 	// Delete all custom headers
 	err := db.Where("smtp_id=?", id).Delete(&Header{}).Error
 	if err != nil {
 		log.Error(err)
 		return err
 	}
-	err = db.Where("user_id=?", uid).Delete(SMTP{Id: id}).Error
+	err = db.Where("team_id=?", sc.TeamId).Delete(SMTP{Id: id}).Error
 	if err != nil {
 		log.Error(err)
 	}
@@ -432,7 +455,7 @@ func (s *SMTP) validateDMI() error {
 		// The key pair is generated on save, so it is never required as input.
 		cfg.Secret, cfg.Certificate = "generated", "generated"
 		if s.Id != 0 {
-			lost, err := dmiCertificateKeyLost(s.Id, s.UserId)
+			lost, err := dmiCertificateKeyLost(s.Id, s.TeamId)
 			if err != nil {
 				return err
 			}
@@ -456,7 +479,7 @@ func (s *SMTP) validateDMI() error {
 			cfg.Secret = "set"
 		} else if s.Id != 0 {
 			var stored []string
-			err := db.Table("smtp").Where("id=? AND user_id=? AND dmi_auth_method=? AND dmi_secret<>''", s.Id, s.UserId, s.DMIAuthMethod).Pluck("dmi_secret", &stored).Error
+			err := db.Table("smtp").Where("id=? AND team_id=? AND dmi_auth_method=? AND dmi_secret<>''", s.Id, s.TeamId, s.DMIAuthMethod).Pluck("dmi_secret", &stored).Error
 			if err != nil {
 				return err
 			}
@@ -513,10 +536,10 @@ func (s *SMTP) prepareDMISecret(prev *SMTP) error {
 var ErrDMICertificateKeyLost = errors.New("The private key of this profile's certificate was removed. Use Regenerate certificate, then send the new certificate to the customer")
 
 // dmiCertificateKeyLost reports whether a stored certificate profile still has its certificate but no key.
-func dmiCertificateKeyLost(id, uid int64) (bool, error) {
+func dmiCertificateKeyLost(id, tid int64) (bool, error) {
 	var n int
-	err := db.Table("smtp").Where("id=? AND user_id=? AND dmi_auth_method=? AND dmi_certificate<>'' AND dmi_secret=''",
-		id, uid, dmi.AuthCertificate).Count(&n).Error
+	err := db.Table("smtp").Where("id=? AND team_id=? AND dmi_auth_method=? AND dmi_certificate<>'' AND dmi_secret=''",
+		id, tid, dmi.AuthCertificate).Count(&n).Error
 	return n > 0, err
 }
 
@@ -524,14 +547,14 @@ func dmiCertificateKeyLost(id, uid int64) (bool, error) {
 // certificate profile that has no stored key pair yet.
 var ErrDMITestNeedsSavedCertificate = errors.New("Save the profile and upload its certificate to Entra before sending a test email")
 
-// FillStoredPassword sets an empty password from the user's own saved profile,
+// FillStoredPassword sets an empty password from the team's saved profile,
 // matched by id, so a test email from the edit form can authenticate.
-func (s *SMTP) FillStoredPassword(uid int64) error {
+func (s *SMTP) FillStoredPassword(sc Scope) error {
 	if s.Id == 0 || s.Password != "" || s.Username == "" {
 		return nil
 	}
 	var rows []SMTP
-	if err := db.Where("user_id=? AND id=?", uid, s.Id).Limit(1).Find(&rows).Error; err != nil {
+	if err := db.Where("team_id=? AND id=?", sc.TeamId, s.Id).Limit(1).Find(&rows).Error; err != nil {
 		return err
 	}
 	if len(rows) > 0 {
@@ -541,15 +564,16 @@ func (s *SMTP) FillStoredPassword(uid int64) error {
 }
 
 // PrepareDMITest settles the credentials of a DMI profile submitted with a
-// test email. Stored credentials are read only from the user's own profile,
+// test email. Stored credentials are read only from the team's profile,
 // matched by id.
-func (s *SMTP) PrepareDMITest(uid int64) error {
-	s.UserId = uid
+func (s *SMTP) PrepareDMITest(sc Scope) error {
+	s.TeamId = sc.TeamId
+	s.UserId = sc.UserId
 	var prev *SMTP
 	// Only an explicit id reuses a stored secret, so an unsaved form never borrows one by name.
 	if s.Id != 0 {
 		var rows []SMTP
-		if err := db.Where("user_id=? AND id=?", uid, s.Id).Limit(1).Find(&rows).Error; err != nil {
+		if err := db.Where("team_id=? AND id=?", sc.TeamId, s.Id).Limit(1).Find(&rows).Error; err != nil {
 			log.Error(err)
 			return err
 		}
@@ -582,8 +606,8 @@ func (s *SMTP) dmiDialer() (mailer.Dialer, error) {
 }
 
 // RegenerateDMICertificate replaces the key pair of a certificate profile.
-func RegenerateDMICertificate(id, uid int64) (SMTP, error) {
-	s, err := GetSMTP(id, uid)
+func RegenerateDMICertificate(id int64, sc Scope) (SMTP, error) {
+	s, err := GetSMTP(id, sc)
 	if err != nil {
 		return s, err
 	}
@@ -599,7 +623,7 @@ func RegenerateDMICertificate(id, uid int64) (SMTP, error) {
 		return s, err
 	}
 	now := time.Now().UTC()
-	err = db.Table("smtp").Where("id=? AND user_id=?", id, uid).Updates(map[string]interface{}{
+	err = db.Table("smtp").Where("id=? AND team_id=?", id, sc.TeamId).Updates(map[string]interface{}{
 		"dmi_secret":      enc,
 		"dmi_certificate": cert,
 		"modified_date":   now,
@@ -613,8 +637,8 @@ func RegenerateDMICertificate(id, uid int64) (SMTP, error) {
 }
 
 // TestDMIConnection checks that a DMI profile can reach the given mailbox.
-func TestDMIConnection(id, uid int64, mailbox string) error {
-	s, err := GetSMTP(id, uid)
+func TestDMIConnection(id int64, sc Scope, mailbox string) error {
+	s, err := GetSMTP(id, sc)
 	if err != nil {
 		return err
 	}

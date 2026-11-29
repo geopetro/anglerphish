@@ -27,6 +27,7 @@ type Result struct {
 	Id           int64     `json:"-"`
 	CampaignId   int64     `json:"-"`
 	UserId       int64     `json:"-"`
+	TeamId       int64     `json:"-" gorm:"column:team_id"`
 	RId          string    `json:"id"`
 	Status       string    `json:"status" sql:"not null"`
 	IP           string    `json:"ip"`

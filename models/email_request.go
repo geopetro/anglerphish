@@ -27,6 +27,7 @@ type EmailRequest struct {
 	Tracker     string       `json:"tracker" gorm:"-"`
 	TrackingURL string       `json:"tracking_url" gorm:"-"`
 	UserId      int64        `json:"-"`
+	TeamId      int64        `json:"-" gorm:"column:team_id"`
 	ErrorChan   chan (error) `json:"-" gorm:"-"`
 	RId         string       `json:"id"`
 	FromAddress string       `json:"-"`
@@ -83,6 +84,7 @@ func (s *EmailRequest) GetSmtpFrom() (string, error) {
 
 // PostEmailRequest stores a SendTestEmailRequest in the database.
 func PostEmailRequest(s *EmailRequest) error {
+	s.Id = 0
 	// Generate an ID to be used in the underlying Result object
 	rid, err := generateResultId()
 	if err != nil {

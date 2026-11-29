@@ -80,10 +80,27 @@
 
 ---
 
+## Teams
+
+| Feature | Description | Relevant Context / Use Case |
+| :--- | :--- | :--- |
+| **Teams** | Every template, landing page, profile, group, campaign, report and other item belongs to a **team**. Members share their team's items and teams are **isolated from each other**. On upgrade everything moves into a team named **Default**. | Run separate clients or departments in one install without mixing their data. |
+| **Team Switcher** | Users who can see more than one team switch with the selector next to the logo (labelled **workspace**). API calls use the **`X-Team-Id`** header, otherwise the browser session's team, otherwise the user's first team. | Move between teams without logging out, and target a team from scripts. |
+| **Roles** | **Admins** see everything in every team. In each team a user is an **Operator** (builds and launches) or a **Builder** (builds and saves drafts, but cannot send). | Let junior staff prepare campaigns that an Operator reviews and launches. |
+| **Builder Limits** | Builders cannot launch, resend, complete or delete campaigns and campaign sets, send test emails or SMS, unlock groups, or manage sending and SMS profiles. They can view profiles and pick them in drafts. The UI hides what they cannot do. | Keeps sending under the control of Operators. |
+| **Team Management** | **User Management > Teams** creates, renames and deletes teams and manages members and roles. The default team cannot be deleted and a team with items cannot be deleted. | Central control of who can reach what. |
+| **Unique Names per Team** | Templates, SMS templates, landing pages, sending profiles, SMS profiles, groups and URL templates need a name that is unique within the team. Pickers show **(created by name)** when two items share a name. | Avoids picking the wrong item. |
+| **Created by / Launched by** | Campaigns record who created and who launched them, shown on the results page. Deleting a user or removing a member keeps their items. | Accountability without losing work when people leave. |
+| **Running Campaign Warning** | Editing a landing page, template or profile used by a running campaign shows **"Used by N running campaign(s)"** and warns that changes apply immediately. | Prevents accidental edits to live campaigns. |
+| **Per-Team Global Variables and Stats** | Global variables and non-campaign stats are kept per team. | Each team keeps its own company details and inbox stats. |
+
+---
+
 ## Security
 
 | Feature | Description | Relevant Context / Use Case |
 | :--- | :--- | :--- |
+| **MFA SMS Limits** | On MFA landing pages a typed phone number is only used when the recipient has no stored phone and the page has a phone field. The **first number is locked** to the recipient, each recipient gets at most **3 codes**, and every code shows on the timeline with its number. The SMS message must contain `{{.Code}}` and fit in 160 characters. On generic campaigns a shared link locks to the first visitor. | Stops a recipient link from being used to send SMS to any number. |
 | **Database Encryption** | Optional **AES-256-GCM encryption** for sensitive database fields (SMTP passwords, SMS provider credentials, IMAP passwords, Captured Data and the SSO client secret). Enabled via `ANGLERPHISH_ENCRYPTION_KEY` environment variable. | Protects sensitive credentials at rest. Managed from an admin-only **Settings > DB Encryption** tab: key generation, status, previews, migration to encrypted state, reverse migration back to plaintext, unlock and recovery. Backward compatible—works with or without encryption enabled. |
 | **Admin SSO (OIDC)** | Optional **OIDC login** for the admin UI only, compatible with any standard provider (Keycloak, Microsoft Entra ID, and others). Users in a configured IdP group are mapped to pre-provisioned local accounts. Password login is restricted to the `admin` break-glass account when SSO is enabled. | Restrict admin access via your identity provider without changing campaign or API authentication. Configured from an admin-only **Settings > SSO** tab and applied live, with no restart. Provider presets for Microsoft Entra ID, Keycloak and Okta, plus a Test connection button. The client secret is stored in the database and covered by DB encryption. |
 

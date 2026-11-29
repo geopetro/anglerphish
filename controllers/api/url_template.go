@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"strconv"
 
-	ctx "github.com/gophish/gophish/context"
 	"github.com/gophish/gophish/models"
 	"github.com/gorilla/mux"
 )
@@ -14,7 +13,7 @@ import (
 func (as *Server) URLTemplates(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == "GET":
-		ts, err := models.GetURLTemplates(ctx.Get(r, "user_id").(int64))
+		ts, err := models.GetURLTemplates(scopeFrom(r))
 		if err != nil {
 			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusInternalServerError)
 			return
@@ -37,12 +36,17 @@ func (as *Server) URLTemplates(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Set the user ID from context
-		t.UserId = ctx.Get(r, "user_id").(int64)
+		t.TeamId = scopeFrom(r).TeamId
+		t.UserId = scopeFrom(r).UserId
 		// Set default category if not provided
 		if t.Category == "" {
 			t.Category = "Custom"
 		}
 		err = models.PostURLTemplate(&t)
+		if err == models.ErrURLTemplateNameInUse {
+			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusConflict)
+			return
+		}
 		if err != nil {
 			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusInternalServerError)
 			return
@@ -62,7 +66,7 @@ func (as *Server) URLTemplate(w http.ResponseWriter, r *http.Request) {
 
 	switch {
 	case r.Method == "GET":
-		t, err := models.GetURLTemplate(id, ctx.Get(r, "user_id").(int64))
+		t, err := models.GetURLTemplate(id, scopeFrom(r))
 		if err != nil {
 			JSONResponse(w, models.Response{Success: false, Message: "Template not found"}, http.StatusNotFound)
 			return
@@ -85,15 +89,20 @@ func (as *Server) URLTemplate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		t.Id = id
-		t.UserId = ctx.Get(r, "user_id").(int64)
-		err = models.PutURLTemplate(&t, ctx.Get(r, "user_id").(int64))
+		t.TeamId = scopeFrom(r).TeamId
+		t.UserId = scopeFrom(r).UserId
+		err = models.PutURLTemplate(&t, scopeFrom(r))
+		if err == models.ErrURLTemplateNameInUse {
+			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusConflict)
+			return
+		}
 		if err != nil {
 			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusInternalServerError)
 			return
 		}
 		JSONResponse(w, t, http.StatusOK)
 	case r.Method == "DELETE":
-		err := models.DeleteURLTemplate(id, ctx.Get(r, "user_id").(int64))
+		err := models.DeleteURLTemplate(id, scopeFrom(r))
 		if err != nil {
 			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusInternalServerError)
 			return

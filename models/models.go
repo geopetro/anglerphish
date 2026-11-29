@@ -210,6 +210,10 @@ func Setup(c *config.Config) error {
 		log.Error(err)
 		return err
 	}
+	if err = MergeLegacyGlobalVariables(); err != nil {
+		log.Error(err)
+		return err
+	}
 	// Ensure preset URL templates exist
 	err = EnsurePresetURLTemplates(db)
 	if err != nil {

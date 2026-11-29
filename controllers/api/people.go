@@ -7,7 +7,6 @@ import (
 	"strconv"
 	"time"
 
-	ctx "github.com/gophish/gophish/context"
 	log "github.com/gophish/gophish/logger"
 	"github.com/gophish/gophish/models"
 )
@@ -57,7 +56,7 @@ func (as *Server) People(w http.ResponseWriter, r *http.Request) {
 		JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusBadRequest)
 		return
 	}
-	stats, err := models.GetPeopleStats(ctx.Get(r, "user_id").(int64), f)
+	stats, err := models.GetPeopleStats(scopeFrom(r), f)
 	if err != nil {
 		peopleError(w, err)
 		return
@@ -81,7 +80,7 @@ func (as *Server) PeopleTimeline(w http.ResponseWriter, r *http.Request) {
 		JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusBadRequest)
 		return
 	}
-	timeline, err := models.GetPersonTimeline(ctx.Get(r, "user_id").(int64), key, f)
+	timeline, err := models.GetPersonTimeline(scopeFrom(r), key, f)
 	if err != nil {
 		peopleError(w, err)
 		return

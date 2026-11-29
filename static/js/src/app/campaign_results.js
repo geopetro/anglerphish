@@ -1195,6 +1195,19 @@ function load() {
                 $("#campaignResults").show()
                 // Set the title
                 $("#page-title").text("Results for " + c.name)
+                api.teamUsers().success(function (users) {
+                    var nameOf = function (id) {
+                        return users[id] || "deleted user"
+                    }
+                    var parts = []
+                    if (c.created_by) {
+                        parts.push("<span><i class='fa fa-user'></i> Created by " + escapeHtml(nameOf(c.created_by)) + "</span>")
+                    }
+                    if (c.launched_by) {
+                        parts.push("<span><i class='fa fa-rocket'></i> Launched by " + escapeHtml(nameOf(c.launched_by)) + "</span>")
+                    }
+                    $("#campaign-people").html(parts.join("<span style='margin-left: 18px;'></span>"))
+                })
                 if (c.status == "Completed") {
                     $('#complete_button')[0].disabled = true;
                     $('#complete_button').text('Completed!');
@@ -1397,7 +1410,7 @@ function load() {
                     {
                         "render": function (data, type, row) {
                             var label = createStatusLabel(data, row[8]);
-                            if (row[11] === "Error" || row[11] === "Retrying") {
+                            if (canSend() && (row[11] === "Error" || row[11] === "Retrying")) {
                                 label += " <button class='btn btn-xs btn-warning' style='margin-left:4px' " +
                                     "onclick='resendResult(\"" + row[0] + "\")' title='Resend'>" +
                                     "<i class='fa fa-repeat'></i></button>";
@@ -1897,6 +1910,7 @@ function getBestStatus(result, timeline) {
 
 
 $(document).ready(function () {
+    hideForBuilders("#complete_button, button[onclick='deleteCampaign()']")
     Highcharts.setOptions({
         global: {
             useUTC: false

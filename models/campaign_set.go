@@ -14,6 +14,7 @@ import (
 type CampaignSet struct {
 	Id                int64      `json:"id"`
 	UserId            int64      `json:"-"`
+	TeamId            int64      `json:"-" gorm:"column:team_id"`
 	Name              string     `json:"name" sql:"not null"`
 	CreatedDate       time.Time  `json:"created_date"`
 	LaunchDate        time.Time  `json:"launch_date"`
@@ -185,10 +186,10 @@ func (cs *CampaignSet) UpdateStatus(s string) error {
 	return db.Table("campaign_sets").Where("id=?", cs.Id).Update("status", s).Error
 }
 
-// GetCampaignSets returns the campaign sets owned by the given user.
-func GetCampaignSets(uid int64) ([]CampaignSet, error) {
+// GetCampaignSets returns the campaign sets of the scope's team.
+func GetCampaignSets(sc Scope) ([]CampaignSet, error) {
 	css := []CampaignSet{}
-	err := db.Model(&User{Id: uid}).Related(&css).Error
+	err := db.Where("team_id = ?", sc.TeamId).Find(&css).Error
 	if err != nil {
 		log.Error(err)
 		return css, err
@@ -207,10 +208,10 @@ func GetCampaignSets(uid int64) ([]CampaignSet, error) {
 	return css, nil
 }
 
-// GetCampaignSet returns the campaign set, if it exists, specified by the given id and user_id.
-func GetCampaignSet(id int64, uid int64) (CampaignSet, error) {
+// GetCampaignSet returns the campaign set with the given id in the scope's team.
+func GetCampaignSet(id int64, sc Scope) (CampaignSet, error) {
 	cs := CampaignSet{}
-	err := db.Where("id = ?", id).Where("user_id = ?", uid).Find(&cs).Error
+	err := db.Where("id = ?", id).Where("team_id = ?", sc.TeamId).Find(&cs).Error
 	if err != nil {
 		log.Errorf("%s: campaign set not found", err)
 		return cs, err
@@ -306,9 +307,9 @@ func loadCampaignSetCampaigns(css *CampaignSetSummary) error {
 //
 // Ownership is scoped in the query rather than checked afterward, so another
 // user's set is indistinguishable from one that does not exist.
-func GetCampaignSetSummary(id int64, uid int64) (CampaignSetSummary, error) {
+func GetCampaignSetSummary(id int64, sc Scope) (CampaignSetSummary, error) {
 	cs := CampaignSetSummary{}
-	query := db.Table("campaign_sets").Where("id = ? AND user_id = ?", id, uid)
+	query := db.Table("campaign_sets").Where("id = ? AND team_id = ?", id, sc.TeamId)
 	query = query.Select("id, name, created_date, launch_date, send_by_date, completed_date, status")
 	if err := query.Scan(&cs).Error; err != nil {
 		log.Error(err)
@@ -326,12 +327,12 @@ func GetCampaignSetSummary(id int64, uid int64) (CampaignSetSummary, error) {
 
 // GetCampaignSetSummaries gets the summary objects for all the campaign sets
 // owned by the current user
-func GetCampaignSetSummaries(uid int64) (CampaignSetSummaries, error) {
+func GetCampaignSetSummaries(sc Scope) (CampaignSetSummaries, error) {
 	overview := CampaignSetSummaries{}
 	css := []CampaignSetSummary{}
 
 	// Get the basic campaign set information
-	query := db.Table("campaign_sets").Where("user_id = ?", uid)
+	query := db.Table("campaign_sets").Where("team_id = ?", sc.TeamId)
 	query = query.Select("id, name, created_date, launch_date, send_by_date, completed_date, status")
 	err := query.Scan(&css).Error
 	if err != nil {
@@ -350,9 +351,70 @@ func GetCampaignSetSummaries(uid int64) (CampaignSetSummaries, error) {
 	return overview, nil
 }
 
+// resolveSharedRefs resolves the set-level page and sending profiles by id or
+// unique name and applies them to the campaigns, as Validate does for ids.
+func resolveSharedRefs(cs *CampaignSet, sc Scope) error {
+	given := func(id int64, name string) bool { return id != 0 || name != "" }
+	if (cs.UseSharedSettings || cs.UseSharedPage) && (cs.PageId != 0 || given(cs.Page.Id, cs.Page.Name)) {
+		id := cs.PageId
+		if id == 0 {
+			id = cs.Page.Id
+		}
+		id, err := ResolveRefID("pages", id, cs.Page.Name, sc, ErrPageNotFound)
+		if err != nil {
+			return err
+		}
+		cs.PageId = id
+		cs.Page = Page{Id: id}
+		for i := range cs.Campaigns {
+			cs.Campaigns[i].PageId = id
+			cs.Campaigns[i].Page = Page{Id: id}
+		}
+	}
+	if cs.UseSharedSettings && (cs.SMTPId != 0 || given(cs.SMTP.Id, cs.SMTP.Name)) {
+		id := cs.SMTPId
+		if id == 0 {
+			id = cs.SMTP.Id
+		}
+		id, err := ResolveRefID("smtp", id, cs.SMTP.Name, sc, ErrSMTPNotFound)
+		if err != nil {
+			return err
+		}
+		cs.SMTPId = id
+		cs.SMTP = SMTP{Id: id}
+		for i := range cs.Campaigns {
+			if t := cs.Campaigns[i].Type; t == "" || t == "email" {
+				cs.Campaigns[i].SMTPId = id
+				cs.Campaigns[i].SMTP = SMTP{Id: id}
+				cs.Campaigns[i].Type = "email"
+			}
+		}
+	}
+	if cs.UseSharedSettings && (cs.SMSId != 0 || given(cs.SMS.Id, cs.SMS.Name)) {
+		id := cs.SMSId
+		if id == 0 {
+			id = cs.SMS.Id
+		}
+		id, err := ResolveRefID("sms_profiles", id, cs.SMS.Name, sc, ErrSMSNotFound)
+		if err != nil {
+			return err
+		}
+		cs.SMSId = id
+		cs.SMS = SMS{Id: id}
+		for i := range cs.Campaigns {
+			if cs.Campaigns[i].Type == "sms" {
+				cs.Campaigns[i].SMSId = id
+				cs.Campaigns[i].SMS = SMS{Id: id}
+			}
+		}
+	}
+	return nil
+}
+
 // PostCampaignSet inserts a campaign set and all associated campaigns into the database.
-func PostCampaignSet(cs *CampaignSet, uid int64) error {
+func PostCampaignSet(cs *CampaignSet, sc Scope) error {
 	var err error
+	cs.Id = 0
 
 	// Validate basic campaign set properties, but not the campaigns yet
 	// since their groups haven't been loaded with targets
@@ -367,7 +429,8 @@ func PostCampaignSet(cs *CampaignSet, uid int64) error {
 	}
 
 	// Fill in the details
-	cs.UserId = uid
+	cs.TeamId = sc.TeamId
+	cs.UserId = sc.UserId
 	cs.CreatedDate = time.Now().UTC()
 	cs.CompletedDate = time.Time{}
 	cs.Status = CampaignQueued
@@ -384,12 +447,17 @@ func PostCampaignSet(cs *CampaignSet, uid int64) error {
 		cs.Status = CampaignInProgress
 	}
 
+	if err = resolveSharedRefs(cs, sc); err != nil {
+		return err
+	}
+
 	// Start a transaction
 	tx := db.Begin()
 
 	// Insert the campaign set
 	log.Infof("Saving campaign set with ID: %d, Name: %s", cs.Id, cs.Name)
-	err = tx.Save(cs).Error
+	// Campaigns are saved below once their references resolve by id.
+	err = tx.Set("gorm:save_associations", false).Save(cs).Error
 	if err != nil {
 		tx.Rollback()
 		log.Errorf("Error saving campaign set: %v", err)
@@ -403,7 +471,7 @@ func PostCampaignSet(cs *CampaignSet, uid int64) error {
 	// the whole set as a single staggered stream. Otherwise each campaign keeps
 	// its own independent schedule.
 	if cs.UseSharedSettings || cs.UseSharedSchedule {
-		if err = postCampaignSetShared(cs, uid, tx); err != nil {
+		if err = postCampaignSetShared(cs, sc, tx); err != nil {
 			return err
 		}
 	} else {
@@ -411,7 +479,7 @@ func PostCampaignSet(cs *CampaignSet, uid int64) error {
 			cs.Campaigns[i].CampaignSetId = cs.Id
 			log.Infof("Creating campaign %d of %d: %s with campaign_set_id: %d", i+1, len(cs.Campaigns), cs.Campaigns[i].Name, cs.Id)
 
-			if err = PostCampaignTx(&cs.Campaigns[i], uid, tx); err != nil {
+			if err = PostCampaignTx(&cs.Campaigns[i], sc, tx); err != nil {
 				tx.Rollback()
 				log.Errorf("Error creating campaign %s: %v", cs.Campaigns[i].Name, err)
 				return err
@@ -429,7 +497,7 @@ func PostCampaignSet(cs *CampaignSet, uid int64) error {
 // each independently spread their own recipients over the whole window (which
 // would synchronize their sends into per-minute bursts). It rolls the
 // transaction back on error.
-func postCampaignSetShared(cs *CampaignSet, uid int64, tx *gorm.DB) error {
+func postCampaignSetShared(cs *CampaignSet, sc Scope, tx *gorm.DB) error {
 	// First pass: resolve and save each campaign, collecting its ordered
 	// recipients, so the set-wide total is known before any send date is
 	// assigned.
@@ -439,7 +507,7 @@ func postCampaignSetShared(cs *CampaignSet, uid int64, tx *gorm.DB) error {
 		cs.Campaigns[i].CampaignSetId = cs.Id
 		log.Infof("Creating campaign %d of %d: %s with campaign_set_id: %d", i+1, len(cs.Campaigns), cs.Campaigns[i].Name, cs.Id)
 
-		targets, err := prepareCampaignTx(&cs.Campaigns[i], uid, tx)
+		targets, err := prepareCampaignTx(&cs.Campaigns[i], sc, tx)
 		if err != nil {
 			tx.Rollback()
 			log.Errorf("Error creating campaign %s: %v", cs.Campaigns[i].Name, err)
@@ -538,8 +606,8 @@ func assignSetSendSlots(order string, targets [][]Target) [][]int {
 // PostCampaignTx creates a campaign within a transaction.
 // This is a modified version of PostCampaign that works within a transaction.
 // Each campaign is scheduled over its own send window.
-func PostCampaignTx(c *Campaign, uid int64, tx *gorm.DB) error {
-	targets, err := prepareCampaignTx(c, uid, tx)
+func PostCampaignTx(c *Campaign, sc Scope, tx *gorm.DB) error {
+	targets, err := prepareCampaignTx(c, sc, tx)
 	if err != nil {
 		return err
 	}
@@ -557,8 +625,9 @@ func PostCampaignTx(c *Campaign, uid int64, tx *gorm.DB) error {
 // It does not write any Result or log rows; writeCampaignRecipientsTx does that
 // once the caller has decided how to stagger the sends. Splitting the two lets
 // a campaign set schedule every campaign's recipients as a single stream.
-func prepareCampaignTx(c *Campaign, uid int64, tx *gorm.DB) ([]Target, error) {
+func prepareCampaignTx(c *Campaign, sc Scope, tx *gorm.DB) ([]Target, error) {
 	var err error
+	c.Id = 0
 
 	// Set the campaign type if not specified
 	if c.Type == "" {
@@ -574,7 +643,11 @@ func prepareCampaignTx(c *Campaign, uid int64, tx *gorm.DB) ([]Target, error) {
 	}
 
 	// Fill in the details
-	c.UserId = uid
+	c.TeamId = sc.TeamId
+	if c.UserId == 0 {
+		c.UserId = sc.UserId
+	}
+	c.LaunchedBy = sc.UserId
 	c.CreatedDate = time.Now().UTC()
 	c.CompletedDate = time.Time{}
 	c.Status = CampaignQueued
@@ -594,14 +667,16 @@ func prepareCampaignTx(c *Campaign, uid int64, tx *gorm.DB) ([]Target, error) {
 	resolvedGroups := make([]Group, 0, len(c.Groups))
 
 	for _, g := range c.Groups {
-		log.Infof("Looking up group: %s for user ID: %d", g.Name, uid)
+		if g.Id, err = resolveRefID(tx, "groups", g.Id, g.Name, sc, ErrGroupNotFound); err != nil {
+			return nil, err
+		}
+		log.Infof("Looking up group: %d for team ID: %d", g.Id, sc.TeamId)
 
-		// First, get the group by name and user ID
 		var group Group
-		err := tx.Where("name = ? AND user_id = ?", g.Name, uid).First(&group).Error
+		err := tx.Where("id = ? AND team_id = ?", g.Id, sc.TeamId).First(&group).Error
 		if err == gorm.ErrRecordNotFound {
 			log.WithFields(logrus.Fields{
-				"group": g.Name,
+				"group": g.Id,
 			}).Error("Group does not exist")
 			return nil, ErrGroupNotFound
 		} else if err != nil {
@@ -644,11 +719,14 @@ func prepareCampaignTx(c *Campaign, uid int64, tx *gorm.DB) ([]Target, error) {
 	}
 
 	// Check to make sure the page exists
+	if c.Page.Id, err = resolveRefID(tx, "pages", c.Page.Id, c.Page.Name, sc, ErrPageNotFound); err != nil {
+		return nil, err
+	}
 	p := Page{}
-	err = tx.Where("name = ?", c.Page.Name).Where("user_id = ?", uid).First(&p).Error
+	err = tx.Where("id = ? AND team_id = ?", c.Page.Id, sc.TeamId).First(&p).Error
 	if err == gorm.ErrRecordNotFound {
 		log.WithFields(logrus.Fields{
-			"page": c.Page.Name,
+			"page": c.Page.Id,
 		}).Error("Page does not exist")
 		return nil, ErrPageNotFound
 	} else if err != nil {
@@ -662,11 +740,14 @@ func prepareCampaignTx(c *Campaign, uid int64, tx *gorm.DB) ([]Target, error) {
 	switch c.Type {
 	case "sms":
 		// Check to make sure the SMS template exists
+		if c.SMSTemplate.Id, err = resolveRefID(tx, "sms_templates", c.SMSTemplate.Id, c.SMSTemplate.Name, sc, ErrSMSTemplateNotFound); err != nil {
+			return nil, err
+		}
 		st := SMSTemplate{}
-		err = tx.Where("name = ?", c.SMSTemplate.Name).Where("user_id = ?", uid).First(&st).Error
+		err = tx.Where("id = ? AND team_id = ?", c.SMSTemplate.Id, sc.TeamId).First(&st).Error
 		if err == gorm.ErrRecordNotFound {
 			log.WithFields(logrus.Fields{
-				"sms_template": c.SMSTemplate.Name,
+				"sms_template": c.SMSTemplate.Id,
 			}).Error("SMS template does not exist")
 			return nil, ErrSMSTemplateNotFound
 		} else if err != nil {
@@ -677,11 +758,14 @@ func prepareCampaignTx(c *Campaign, uid int64, tx *gorm.DB) ([]Target, error) {
 		c.SMSTemplateId = st.Id
 
 		// Check to make sure the SMS sending profile exists
+		if c.SMS.Id, err = resolveRefID(tx, "sms_profiles", c.SMS.Id, c.SMS.Name, sc, ErrSMSNotFound); err != nil {
+			return nil, err
+		}
 		s := SMS{}
-		err = tx.Where("name = ?", c.SMS.Name).Where("user_id = ?", uid).First(&s).Error
+		err = tx.Where("id = ? AND team_id = ?", c.SMS.Id, sc.TeamId).First(&s).Error
 		if err == gorm.ErrRecordNotFound {
 			log.WithFields(logrus.Fields{
-				"sms": c.SMS.Name,
+				"sms": c.SMS.Id,
 			}).Error("SMS sending profile does not exist")
 			return nil, ErrSMSNotFound
 		} else if err != nil {
@@ -692,11 +776,14 @@ func prepareCampaignTx(c *Campaign, uid int64, tx *gorm.DB) ([]Target, error) {
 		c.SMSId = s.Id
 	default: // Default to email campaign setup
 		// Check to make sure the template exists
+		if c.Template.Id, err = resolveRefID(tx, "templates", c.Template.Id, c.Template.Name, sc, ErrTemplateNotFound); err != nil {
+			return nil, err
+		}
 		t := Template{}
-		err = tx.Where("name = ?", c.Template.Name).Where("user_id = ?", uid).First(&t).Error
+		err = tx.Where("id = ? AND team_id = ?", c.Template.Id, sc.TeamId).First(&t).Error
 		if err == gorm.ErrRecordNotFound {
 			log.WithFields(logrus.Fields{
-				"template": c.Template.Name,
+				"template": c.Template.Id,
 			}).Error("Template does not exist")
 			return nil, ErrTemplateNotFound
 		} else if err != nil {
@@ -707,11 +794,14 @@ func prepareCampaignTx(c *Campaign, uid int64, tx *gorm.DB) ([]Target, error) {
 		c.TemplateId = t.Id
 
 		// Check to make sure the sending profile exists
+		if c.SMTP.Id, err = resolveRefID(tx, "smtp", c.SMTP.Id, c.SMTP.Name, sc, ErrSMTPNotFound); err != nil {
+			return nil, err
+		}
 		s := SMTP{}
-		err = tx.Where("name = ?", c.SMTP.Name).Where("user_id = ?", uid).First(&s).Error
+		err = tx.Where("id = ? AND team_id = ?", c.SMTP.Id, sc.TeamId).First(&s).Error
 		if err == gorm.ErrRecordNotFound {
 			log.WithFields(logrus.Fields{
-				"smtp": c.SMTP.Name,
+				"smtp": c.SMTP.Id,
 			}).Error("Sending profile does not exist")
 			return nil, ErrSMTPNotFound
 		} else if err != nil {
@@ -725,6 +815,10 @@ func prepareCampaignTx(c *Campaign, uid int64, tx *gorm.DB) ([]Target, error) {
 	// Insert into the DB
 	err = tx.Save(c).Error
 	if err != nil {
+		log.Error(err)
+		return nil, err
+	}
+	if err = saveCampaignGroups(tx, c.Id, c.Groups); err != nil {
 		log.Error(err)
 		return nil, err
 	}
@@ -788,6 +882,7 @@ func writeCampaignRecipientsTx(c *Campaign, tx *gorm.DB, targets []Target, sendD
 			Status:       StatusScheduled,
 			CampaignId:   c.Id,
 			UserId:       c.UserId,
+			TeamId:       c.TeamId,
 			SendDate:     sd,
 			Reported:     false,
 			ModifiedDate: c.CreatedDate,
@@ -823,6 +918,7 @@ func writeCampaignRecipientsTx(c *Campaign, tx *gorm.DB, targets []Target, sendD
 			// Create SMS log entry
 			s := &SMSLog{
 				UserId:     c.UserId,
+				TeamId:     c.TeamId,
 				CampaignId: c.Id,
 				RId:        r.RId,
 				SendDate:   sd,
@@ -839,6 +935,7 @@ func writeCampaignRecipientsTx(c *Campaign, tx *gorm.DB, targets []Target, sendD
 			// Create mail log entry
 			m := &MailLog{
 				UserId:     c.UserId,
+				TeamId:     c.TeamId,
 				CampaignId: c.Id,
 				RId:        r.RId,
 				SendDate:   sd,
@@ -928,13 +1025,13 @@ func DeleteCampaignSet(id int64) error {
 }
 
 // CompleteCampaignSet effectively "ends" a campaign set and all its campaigns.
-func CompleteCampaignSet(id int64, uid int64) error {
+func CompleteCampaignSet(id int64, sc Scope) error {
 	log.WithFields(logrus.Fields{
 		"campaign_set_id": id,
 	}).Info("Marking campaign set as complete")
 
 	// Get the campaign set
-	cs, err := GetCampaignSet(id, uid)
+	cs, err := GetCampaignSet(id, sc)
 	if err != nil {
 		return err
 	}
@@ -968,7 +1065,7 @@ func CompleteCampaignSet(id int64, uid int64) error {
 		// Mark the campaign as complete
 		campaign.CompletedDate = time.Now().UTC()
 		campaign.Status = CampaignComplete
-		err = tx.Model(&Campaign{}).Where("id = ? and user_id = ?", campaign.Id, uid).
+		err = tx.Model(&Campaign{}).Where("id = ? and team_id = ?", campaign.Id, sc.TeamId).
 			Select([]string{"completed_date", "status"}).UpdateColumns(&campaign).Error
 		if err != nil {
 			tx.Rollback()
@@ -980,7 +1077,7 @@ func CompleteCampaignSet(id int64, uid int64) error {
 	// Mark the campaign set as complete
 	cs.CompletedDate = time.Now().UTC()
 	cs.Status = CampaignComplete
-	err = tx.Model(&CampaignSet{}).Where("id = ? and user_id = ?", id, uid).
+	err = tx.Model(&CampaignSet{}).Where("id = ? and team_id = ?", id, sc.TeamId).
 		Select([]string{"completed_date", "status"}).UpdateColumns(&cs).Error
 	if err != nil {
 		tx.Rollback()

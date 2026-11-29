@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"time"
 
-	ctx "github.com/gophish/gophish/context"
 	log "github.com/gophish/gophish/logger"
 	"github.com/gophish/gophish/models"
 	"github.com/gorilla/mux"
@@ -16,7 +15,7 @@ import (
 func (as *Server) DraftCampaignSets(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == "GET":
-		dcs, err := models.GetDraftCampaignSets(ctx.Get(r, "user_id").(int64))
+		dcs, err := models.GetDraftCampaignSets(scopeFrom(r))
 		if err != nil {
 			log.Error(err)
 			JSONResponse(w, models.Response{Success: false, Message: "Error getting draft campaign sets"}, http.StatusInternalServerError)
@@ -31,8 +30,7 @@ func (as *Server) DraftCampaignSets(w http.ResponseWriter, r *http.Request) {
 			JSONResponse(w, models.Response{Success: false, Message: "Invalid JSON structure"}, http.StatusBadRequest)
 			return
 		}
-		dcs.UserId = ctx.Get(r, "user_id").(int64)
-		err = models.PostDraftCampaignSet(&dcs, dcs.UserId)
+		err = models.PostDraftCampaignSet(&dcs, scopeFrom(r))
 		if err != nil {
 			log.Error(err)
 			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusBadRequest)
@@ -46,11 +44,11 @@ func (as *Server) DraftCampaignSets(w http.ResponseWriter, r *http.Request) {
 func (as *Server) DraftCampaignSet(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	id, _ := strconv.ParseInt(vars["id"], 0, 64)
-	uid := ctx.Get(r, "user_id").(int64)
+	scope := scopeFrom(r)
 
 	switch {
 	case r.Method == "GET":
-		dcs, err := models.GetDraftCampaignSet(id, uid)
+		dcs, err := models.GetDraftCampaignSet(id, scope)
 		if err != nil {
 			log.Error(err)
 			JSONResponse(w, models.Response{Success: false, Message: "Draft campaign set not found"}, http.StatusNotFound)
@@ -66,19 +64,26 @@ func (as *Server) DraftCampaignSet(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		dcs.Id = id
-		dcs.UserId = uid
 		dcs.ModifiedDate = time.Now().UTC()
-		err = models.UpdateDraftCampaignSet(&dcs, uid)
+		err = models.UpdateDraftCampaignSet(&dcs, scope)
 		if err != nil {
 			log.Error(err)
+			if err == models.ErrDraftCampaignSetNotFound {
+				JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusNotFound)
+				return
+			}
 			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusBadRequest)
 			return
 		}
 		JSONResponse(w, dcs, http.StatusOK)
 	case r.Method == "DELETE":
-		err := models.DeleteDraftCampaignSet(id, uid)
+		err := models.DeleteDraftCampaignSet(id, scope)
 		if err != nil {
 			log.Error(err)
+			if err == models.ErrDraftCampaignSetNotFound {
+				JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusNotFound)
+				return
+			}
 			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusInternalServerError)
 			return
 		}
@@ -90,9 +95,9 @@ func (as *Server) DraftCampaignSet(w http.ResponseWriter, r *http.Request) {
 func (as *Server) LaunchDraftCampaignSet(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	id, _ := strconv.ParseInt(vars["id"], 0, 64)
-	uid := ctx.Get(r, "user_id").(int64)
+	scope := scopeFrom(r)
 
-	cs, err := models.LaunchDraftCampaignSet(id, uid)
+	cs, err := models.LaunchDraftCampaignSet(id, scope)
 	if err != nil {
 		log.Error(err)
 		JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusBadRequest)
@@ -105,7 +110,7 @@ func (as *Server) LaunchDraftCampaignSet(w http.ResponseWriter, r *http.Request)
 		for _, campaign := range cs.Campaigns {
 			if campaign.Status == models.CampaignInProgress {
 				log.Infof("Launching campaign %d immediately", campaign.Id)
-				go as.worker.LaunchCampaign(campaign)
+				as.launchCampaign(campaign)
 			}
 		}
 	}

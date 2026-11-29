@@ -1,6 +1,7 @@
 package models
 
 import (
+	"errors"
 	"sort"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 type URLTemplate struct {
 	Id        int64     `json:"id"`
 	UserId    int64     `json:"-" gorm:"column:user_id"`
+	TeamId    int64     `json:"-" gorm:"column:team_id"`
 	Name      string    `json:"name"`
 	URL       string    `json:"url" gorm:"column:url"`
 	Category  string    `json:"category"`
@@ -19,11 +21,11 @@ type URLTemplate struct {
 	UpdatedAt time.Time `json:"modified_date"`
 }
 
-// GetURLTemplates returns the user's own templates by name, then the presets
+// GetURLTemplates returns the team's templates by name, then the presets
 // in the order of presetURLTemplates
-func GetURLTemplates(uid int64) ([]URLTemplate, error) {
+func GetURLTemplates(s Scope) ([]URLTemplate, error) {
 	templates := []URLTemplate{}
-	err := db.Where("user_id = ? OR is_preset = ?", uid, true).
+	err := db.Where("team_id = ? OR is_preset = ?", s.TeamId, true).
 		Order("is_preset ASC, name ASC").
 		Find(&templates).Error
 	if err != nil {
@@ -44,17 +46,24 @@ func GetURLTemplates(uid int64) ([]URLTemplate, error) {
 }
 
 // GetURLTemplate returns the URL template with the given ID
-func GetURLTemplate(id int64, uid int64) (URLTemplate, error) {
+func GetURLTemplate(id int64, s Scope) (URLTemplate, error) {
 	template := URLTemplate{}
-	err := db.Where("id = ? AND (user_id = ? OR is_preset = ?)", id, uid, true).
+	err := db.Where("id = ? AND (team_id = ? OR is_preset = ?)", id, s.TeamId, true).
 		First(&template).Error
 	return template, err
 }
 
+// ErrURLTemplateNameInUse is returned when another URL template of the team has the name.
+var ErrURLTemplateNameInUse = errors.New("URL template name already in use")
+
 // PostURLTemplate creates a new custom URL template for a user
 func PostURLTemplate(template *URLTemplate) error {
+	template.Id = 0
 	// Ensure it's not marked as preset (only system can create presets)
 	template.IsPreset = false
+	if err := checkNameFree("url_templates", template.Name, Scope{TeamId: template.TeamId}, 0, ErrURLTemplateNameInUse); err != nil {
+		return err
+	}
 	template.CreatedAt = time.Now().UTC()
 	template.UpdatedAt = time.Now().UTC()
 	err := db.Save(template).Error
@@ -62,22 +71,28 @@ func PostURLTemplate(template *URLTemplate) error {
 }
 
 // PutURLTemplate updates a custom URL template
-func PutURLTemplate(template *URLTemplate, uid int64) error {
-	// Ensure user can only update their own non-preset templates
-	err := db.Where("id = ? AND user_id = ? AND is_preset = ?", template.Id, uid, false).
-		First(&URLTemplate{}).Error
+func PutURLTemplate(template *URLTemplate, s Scope) error {
+	existing := URLTemplate{}
+	err := db.Where("id = ? AND team_id = ? AND is_preset = ?", template.Id, s.TeamId, false).
+		First(&existing).Error
 	if err != nil {
 		return err
 	}
+	template.TeamId = existing.TeamId
+	template.UserId = existing.UserId
+	template.IsPreset = false
+	if err := checkNameFree("url_templates", template.Name, s, template.Id, ErrURLTemplateNameInUse); err != nil {
+		return err
+	}
+	template.CreatedAt = existing.CreatedAt
 	template.UpdatedAt = time.Now().UTC()
 	err = db.Save(template).Error
 	return err
 }
 
 // DeleteURLTemplate deletes a custom URL template
-func DeleteURLTemplate(id int64, uid int64) error {
-	// Ensure user can only delete their own non-preset templates
-	err := db.Where("id = ? AND user_id = ? AND is_preset = ?", id, uid, false).
+func DeleteURLTemplate(id int64, s Scope) error {
+	err := db.Where("id = ? AND team_id = ? AND is_preset = ?", id, s.TeamId, false).
 		Delete(&URLTemplate{}).Error
 	return err
 }

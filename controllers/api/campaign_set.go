@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"strconv"
 
-	ctx "github.com/gophish/gophish/context"
 	log "github.com/gophish/gophish/logger"
 	"github.com/gophish/gophish/models"
 	"github.com/gorilla/mux"
@@ -18,7 +17,7 @@ import (
 func (as *Server) CampaignSets(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == "GET":
-		css, err := models.GetCampaignSets(ctx.Get(r, "user_id").(int64))
+		css, err := models.GetCampaignSets(scopeFrom(r))
 		if err != nil {
 			log.Error(err)
 		}
@@ -43,7 +42,7 @@ func (as *Server) CampaignSets(w http.ResponseWriter, r *http.Request) {
 			JSONResponse(w, models.Response{Success: false, Message: fmt.Sprintf("Invalid JSON structure: %v", err)}, http.StatusBadRequest)
 			return
 		}
-		err = models.PostCampaignSet(&cs, ctx.Get(r, "user_id").(int64))
+		err = models.PostCampaignSet(&cs, scopeFrom(r))
 		if err != nil {
 			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusBadRequest)
 			return
@@ -53,7 +52,7 @@ func (as *Server) CampaignSets(w http.ResponseWriter, r *http.Request) {
 		if cs.Status == models.CampaignInProgress {
 			for _, campaign := range cs.Campaigns {
 				if campaign.Status == models.CampaignInProgress {
-					go as.worker.LaunchCampaign(campaign)
+					as.launchCampaign(campaign)
 				}
 			}
 		}
@@ -61,11 +60,11 @@ func (as *Server) CampaignSets(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// CampaignSetsSummary returns the summary for the current user's campaign sets
+// CampaignSetsSummary returns the summary for the active team's campaign sets
 func (as *Server) CampaignSetsSummary(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == "GET":
-		css, err := models.GetCampaignSetSummaries(ctx.Get(r, "user_id").(int64))
+		css, err := models.GetCampaignSetSummaries(scopeFrom(r))
 		if err != nil {
 			log.Error(err)
 			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusInternalServerError)
@@ -82,7 +81,7 @@ func (as *Server) CampaignSetSummary(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(vars["id"], 0, 64)
 	switch {
 	case r.Method == "GET":
-		cs, err := models.GetCampaignSetSummary(id, ctx.Get(r, "user_id").(int64))
+		cs, err := models.GetCampaignSetSummary(id, scopeFrom(r))
 		if err != nil {
 			log.Error(err)
 			JSONResponse(w, models.Response{Success: false, Message: "Campaign set not found"}, http.StatusNotFound)
@@ -97,7 +96,7 @@ func (as *Server) CampaignSetSummary(w http.ResponseWriter, r *http.Request) {
 func (as *Server) CampaignSet(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	id, _ := strconv.ParseInt(vars["id"], 0, 64)
-	cs, err := models.GetCampaignSet(id, ctx.Get(r, "user_id").(int64))
+	cs, err := models.GetCampaignSet(id, scopeFrom(r))
 	if err != nil {
 		log.Error(err)
 		JSONResponse(w, models.Response{Success: false, Message: "Campaign set not found"}, http.StatusNotFound)
@@ -148,7 +147,7 @@ func (as *Server) CampaignSetComplete(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(vars["id"], 0, 64)
 	switch {
 	case r.Method == "GET":
-		err := models.CompleteCampaignSet(id, ctx.Get(r, "user_id").(int64))
+		err := models.CompleteCampaignSet(id, scopeFrom(r))
 		if err != nil {
 			JSONResponse(w, models.Response{Success: false, Message: "Error completing campaign set"}, http.StatusInternalServerError)
 			return

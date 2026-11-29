@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"strconv"
 
-	ctx "github.com/gophish/gophish/context"
 	log "github.com/gophish/gophish/logger"
 	"github.com/gophish/gophish/models"
 	"github.com/gorilla/mux"
@@ -22,7 +21,7 @@ type bulkDeleteRequest struct {
 func (as *Server) Campaigns(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == "GET":
-		cs, err := models.GetCampaigns(ctx.Get(r, "user_id").(int64))
+		cs, err := models.GetCampaigns(scopeFrom(r))
 		if err != nil {
 			log.Error(err)
 		}
@@ -39,7 +38,7 @@ func (as *Server) Campaigns(w http.ResponseWriter, r *http.Request) {
 			JSONResponse(w, models.Response{Success: false, Message: "No campaign IDs provided"}, http.StatusBadRequest)
 			return
 		}
-		count, err := models.DeleteCampaigns(req.Ids, ctx.Get(r, "user_id").(int64))
+		count, err := models.DeleteCampaigns(req.Ids, scopeFrom(r))
 		if err != nil {
 			JSONResponse(w, models.Response{Success: false, Message: "Error deleting campaigns"}, http.StatusInternalServerError)
 			return
@@ -54,7 +53,7 @@ func (as *Server) Campaigns(w http.ResponseWriter, r *http.Request) {
 			JSONResponse(w, models.Response{Success: false, Message: "Invalid JSON structure"}, http.StatusBadRequest)
 			return
 		}
-		err = models.PostCampaign(&c, ctx.Get(r, "user_id").(int64))
+		err = models.PostCampaign(&c, scopeFrom(r))
 		if err != nil {
 			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusBadRequest)
 			return
@@ -63,17 +62,17 @@ func (as *Server) Campaigns(w http.ResponseWriter, r *http.Request) {
 		// Otherwise, the worker will pick it up at the scheduled time.
 		// Note: Generic campaigns don't need the worker - they don't send emails/SMS.
 		if c.Status == models.CampaignInProgress && c.Type != "generic" {
-			go as.worker.LaunchCampaign(c)
+			as.launchCampaign(c)
 		}
 		JSONResponse(w, c, http.StatusCreated)
 	}
 }
 
-// CampaignsSummary returns the summary for the current user's campaigns
+// CampaignsSummary returns the summary for the active team's campaigns
 func (as *Server) CampaignsSummary(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == "GET":
-		cs, err := models.GetCampaignSummaries(ctx.Get(r, "user_id").(int64))
+		cs, err := models.GetCampaignSummaries(scopeFrom(r))
 		if err != nil {
 			log.Error(err)
 			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusInternalServerError)
@@ -88,7 +87,7 @@ func (as *Server) CampaignsSummary(w http.ResponseWriter, r *http.Request) {
 func (as *Server) Campaign(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	id, _ := strconv.ParseInt(vars["id"], 0, 64)
-	c, err := models.GetCampaign(id, ctx.Get(r, "user_id").(int64))
+	c, err := models.GetCampaign(id, scopeFrom(r))
 	if err != nil {
 		log.Error(err)
 		JSONResponse(w, models.Response{Success: false, Message: "Campaign not found"}, http.StatusNotFound)
@@ -96,6 +95,10 @@ func (as *Server) Campaign(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case r.Method == "GET":
+		c.Groups, err = models.GetCampaignGroups(c.Id, scopeFrom(r))
+		if err != nil {
+			log.Error(err)
+		}
 		JSONResponse(w, c, http.StatusOK)
 	case r.Method == "DELETE":
 		err = models.DeleteCampaign(id)
@@ -112,7 +115,7 @@ func (as *Server) Campaign(w http.ResponseWriter, r *http.Request) {
 func (as *Server) CampaignResults(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	id, _ := strconv.ParseInt(vars["id"], 0, 64)
-	cr, err := models.GetCampaignResults(id, ctx.Get(r, "user_id").(int64))
+	cr, err := models.GetCampaignResults(id, scopeFrom(r))
 	if err != nil {
 		log.Error(err)
 		JSONResponse(w, models.Response{Success: false, Message: "Campaign not found"}, http.StatusNotFound)
@@ -130,7 +133,7 @@ func (as *Server) CampaignSummary(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(vars["id"], 0, 64)
 	switch {
 	case r.Method == "GET":
-		cs, err := models.GetCampaignSummary(id, ctx.Get(r, "user_id").(int64))
+		cs, err := models.GetCampaignSummary(id, scopeFrom(r))
 		if err != nil {
 			if err == gorm.ErrRecordNotFound {
 				JSONResponse(w, models.Response{Success: false, Message: "Campaign not found"}, http.StatusNotFound)
@@ -151,7 +154,7 @@ func (as *Server) CampaignComplete(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(vars["id"], 0, 64)
 	switch {
 	case r.Method == "GET":
-		err := models.CompleteCampaign(id, ctx.Get(r, "user_id").(int64))
+		err := models.CompleteCampaign(id, scopeFrom(r))
 		if err != nil {
 			JSONResponse(w, models.Response{Success: false, Message: "Error completing campaign"}, http.StatusInternalServerError)
 			return
@@ -170,7 +173,7 @@ type linkRequest struct {
 func (as *Server) CampaignLinks(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	id, _ := strconv.ParseInt(vars["id"], 0, 64)
-	uid := ctx.Get(r, "user_id").(int64)
+	scope := scopeFrom(r)
 
 	switch {
 	case r.Method == "POST":
@@ -183,7 +186,7 @@ func (as *Server) CampaignLinks(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// Generate a new tracking link for this generic campaign
-		result, err := models.GenerateCampaignLink(id, uid, req.Name)
+		result, err := models.GenerateCampaignLink(id, scope, req.Name)
 		if err != nil {
 			if err == models.ErrCampaignNotGeneric {
 				JSONResponse(w, models.Response{Success: false, Message: "This operation is only available for generic campaigns"}, http.StatusBadRequest)
@@ -199,7 +202,7 @@ func (as *Server) CampaignLinks(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// Get the campaign to include the URL in response
-		c, err := models.GetCampaign(id, uid)
+		c, err := models.GetCampaign(id, scope)
 		if err != nil {
 			log.Error(err)
 			JSONResponse(w, models.Response{Success: false, Message: "Error retrieving campaign"}, http.StatusInternalServerError)
@@ -230,19 +233,19 @@ func (as *Server) CampaignLinks(w http.ResponseWriter, r *http.Request) {
 func (as *Server) CampaignResendFailed(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	id, _ := strconv.ParseInt(vars["id"], 0, 64)
-	uid := ctx.Get(r, "user_id").(int64)
+	scope := scopeFrom(r)
 	switch {
 	case r.Method == "POST":
-		c, err := models.GetCampaign(id, uid)
+		c, err := models.GetCampaign(id, scope)
 		if err != nil {
 			JSONResponse(w, models.Response{Success: false, Message: "Campaign not found"}, http.StatusNotFound)
 			return
 		}
 		var count int
 		if c.Type == "sms" {
-			count, err = models.ResendFailedSMSInCampaign(id, uid)
+			count, err = models.ResendFailedSMSInCampaign(id, scope)
 		} else {
-			count, err = models.ResendFailedEmailsInCampaign(id, uid)
+			count, err = models.ResendFailedEmailsInCampaign(id, scope)
 		}
 		if err != nil {
 			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusBadRequest)
@@ -265,18 +268,18 @@ func (as *Server) CampaignResultResend(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	id, _ := strconv.ParseInt(vars["id"], 0, 64)
 	rid := vars["rid"]
-	uid := ctx.Get(r, "user_id").(int64)
+	scope := scopeFrom(r)
 	switch {
 	case r.Method == "POST":
-		c, err := models.GetCampaign(id, uid)
+		c, err := models.GetCampaign(id, scope)
 		if err != nil {
 			JSONResponse(w, models.Response{Success: false, Message: "Campaign not found"}, http.StatusNotFound)
 			return
 		}
 		if c.Type == "sms" {
-			err = models.ResendFailedSMS(id, rid, uid)
+			err = models.ResendFailedSMS(id, rid, scope)
 		} else {
-			err = models.ResendFailedEmail(id, rid, uid)
+			err = models.ResendFailedEmail(id, rid, scope)
 		}
 		if err != nil {
 			if err == gorm.ErrRecordNotFound {
@@ -292,4 +295,23 @@ func (as *Server) CampaignResultResend(w http.ResponseWriter, r *http.Request) {
 		}
 		JSONResponse(w, models.Response{Success: true, Message: msg}, http.StatusOK)
 	}
+}
+
+// InUse lists the running campaigns that use a page, template or profile.
+func (as *Server) InUse(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		JSONResponse(w, models.Response{Success: false, Message: "Method not allowed"}, http.StatusMethodNotAllowed)
+		return
+	}
+	id, err := strconv.ParseInt(r.URL.Query().Get("id"), 10, 64)
+	if err != nil {
+		JSONResponse(w, models.Response{Success: false, Message: "Invalid id"}, http.StatusBadRequest)
+		return
+	}
+	refs, err := models.RunningCampaignsUsing(r.URL.Query().Get("kind"), id, scopeFrom(r))
+	if err != nil {
+		JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusBadRequest)
+		return
+	}
+	JSONResponse(w, map[string][]models.CampaignRef{"campaigns": refs}, http.StatusOK)
 }

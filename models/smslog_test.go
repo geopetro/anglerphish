@@ -16,7 +16,7 @@ func (s *ModelsSuite) TestResendFailedSMSInCampaign(c *check.C) {
 	err = sl.Error(fmt.Errorf("test sms error"))
 	c.Assert(err, check.Equals, nil)
 
-	count, err := ResendFailedSMSInCampaign(campaign.Id, campaign.UserId)
+	count, err := ResendFailedSMSInCampaign(campaign.Id, s.scope())
 	c.Assert(err, check.Equals, nil)
 	c.Assert(count, check.Equals, 1)
 
@@ -45,7 +45,7 @@ func (s *ModelsSuite) TestResendFailedSMSInCampaign_Retrying(c *check.C) {
 	c.Assert(err, check.Equals, nil)
 	c.Assert(result.Status, check.Equals, StatusRetry)
 
-	count, err := ResendFailedSMSInCampaign(campaign.Id, campaign.UserId)
+	count, err := ResendFailedSMSInCampaign(campaign.Id, s.scope())
 	c.Assert(err, check.Equals, nil)
 	c.Assert(count, check.Equals, 1)
 
@@ -63,10 +63,10 @@ func (s *ModelsSuite) TestResendFailedSMSInCampaign_Retrying(c *check.C) {
 
 func (s *ModelsSuite) TestResendFailedSMSInCampaign_NotInProgress(c *check.C) {
 	campaign := s.createSMSCampaign(c)
-	err := CompleteCampaign(campaign.Id, campaign.UserId)
+	err := CompleteCampaign(campaign.Id, s.scope())
 	c.Assert(err, check.Equals, nil)
 
-	_, err = ResendFailedSMSInCampaign(campaign.Id, campaign.UserId)
+	_, err = ResendFailedSMSInCampaign(campaign.Id, s.scope())
 	c.Assert(err, check.Not(check.IsNil))
 	c.Assert(err.Error(), check.Equals, "campaign must be In Progress to resend messages")
 }
@@ -74,7 +74,7 @@ func (s *ModelsSuite) TestResendFailedSMSInCampaign_NotInProgress(c *check.C) {
 func (s *ModelsSuite) TestResendFailedSMSInCampaign_NoFailed(c *check.C) {
 	campaign := s.createSMSCampaign(c)
 
-	count, err := ResendFailedSMSInCampaign(campaign.Id, campaign.UserId)
+	count, err := ResendFailedSMSInCampaign(campaign.Id, s.scope())
 	c.Assert(err, check.Equals, nil)
 	c.Assert(count, check.Equals, 0)
 }
@@ -89,7 +89,7 @@ func (s *ModelsSuite) TestResendFailedSMS(c *check.C) {
 	err = sl.Error(fmt.Errorf("test sms error"))
 	c.Assert(err, check.Equals, nil)
 
-	err = ResendFailedSMS(campaign.Id, result.RId, campaign.UserId)
+	err = ResendFailedSMS(campaign.Id, result.RId, s.scope())
 	c.Assert(err, check.Equals, nil)
 
 	result, err = GetResult(result.RId)
@@ -108,7 +108,7 @@ func (s *ModelsSuite) TestResendFailedSMS_NotFailed(c *check.C) {
 	result := campaign.Results[0]
 
 	// Result is in "Sending" state — not a failed state
-	err := ResendFailedSMS(campaign.Id, result.RId, campaign.UserId)
+	err := ResendFailedSMS(campaign.Id, result.RId, s.scope())
 	c.Assert(err, check.Not(check.IsNil))
 	c.Assert(err.Error(), check.Equals, "result is not in a failed state")
 }

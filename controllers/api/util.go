@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/mail"
 
-	ctx "github.com/gophish/gophish/context"
 	log "github.com/gophish/gophish/logger"
 	"github.com/gophish/gophish/models"
 	"github.com/jinzhu/gorm"
@@ -15,9 +14,11 @@ import (
 // SendTestEmail sends a test email using the template name
 // and Target given.
 func (as *Server) SendTestEmail(w http.ResponseWriter, r *http.Request) {
+	scope := scopeFrom(r)
 	s := &models.EmailRequest{
 		ErrorChan: make(chan error),
-		UserId:    ctx.Get(r, "user_id").(int64),
+		UserId:    scope.UserId,
+		TeamId:    scope.TeamId,
 	}
 	if r.Method != "POST" {
 		JSONResponse(w, models.Response{Success: false, Message: "Method not allowed"}, http.StatusBadRequest)
@@ -31,8 +32,16 @@ func (as *Server) SendTestEmail(w http.ResponseWriter, r *http.Request) {
 
 	storeRequest := false
 
+	if s.Template.Id == 0 && s.Template.Name != "" {
+		id, err := models.ResolveRefID("templates", 0, s.Template.Name, scope, models.ErrTemplateNotFound)
+		if err != nil {
+			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusBadRequest)
+			return
+		}
+		s.Template.Id = id
+	}
 	// If a Template is not specified use a default
-	if s.Template.Name == "" {
+	if s.Template.Id == 0 {
 		//default message body
 		text := "It works!\n\nThis is an email letting you know that your gophish\nconfiguration was successful.\n" +
 			"Here are the details:\n\nWho you sent from: {{.From}}\n\nWho you sent to: \n" +
@@ -47,11 +56,10 @@ func (as *Server) SendTestEmail(w http.ResponseWriter, r *http.Request) {
 		}
 		s.Template = t
 	} else {
-		// Get the Template requested by name
-		s.Template, err = models.GetTemplateByName(s.Template.Name, s.UserId)
+		s.Template, err = models.GetTemplate(s.Template.Id, scope)
 		if err == gorm.ErrRecordNotFound {
 			log.WithFields(logrus.Fields{
-				"template": s.Template.Name,
+				"template": s.Template.Id,
 			}).Error("Template does not exist")
 			JSONResponse(w, models.Response{Success: false, Message: models.ErrTemplateNotFound.Error()}, http.StatusBadRequest)
 			return
@@ -66,11 +74,19 @@ func (as *Server) SendTestEmail(w http.ResponseWriter, r *http.Request) {
 		storeRequest = true
 	}
 
-	if s.Page.Name != "" {
-		s.Page, err = models.GetPageByName(s.Page.Name, s.UserId)
+	if s.Page.Id == 0 && s.Page.Name != "" {
+		id, err := models.ResolveRefID("pages", 0, s.Page.Name, scope, models.ErrPageNotFound)
+		if err != nil {
+			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusBadRequest)
+			return
+		}
+		s.Page.Id = id
+	}
+	if s.Page.Id != 0 {
+		s.Page, err = models.GetPage(s.Page.Id, scope)
 		if err == gorm.ErrRecordNotFound {
 			log.WithFields(logrus.Fields{
-				"page": s.Page.Name,
+				"page": s.Page.Id,
 			}).Error("Page does not exist")
 			JSONResponse(w, models.Response{Success: false, Message: models.ErrPageNotFound.Error()}, http.StatusBadRequest)
 			return
@@ -85,17 +101,30 @@ func (as *Server) SendTestEmail(w http.ResponseWriter, r *http.Request) {
 	// If a complete sending profile is provided use it
 	if s.SMTP.IsDMI() {
 		// Stored DMI credentials are never sent to the browser, so load them here.
-		if err := s.SMTP.PrepareDMITest(s.UserId); err != nil {
+		if err := s.SMTP.PrepareDMITest(scope); err != nil {
 			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusBadRequest)
 			return
 		}
-	} else if err := s.SMTP.FillStoredPassword(s.UserId); err != nil {
+	} else if err := s.SMTP.FillStoredPassword(scope); err != nil {
 		log.Error(err)
 		JSONResponse(w, models.Response{Success: false, Message: "Error loading sending profile"}, http.StatusInternalServerError)
 		return
 	} else if err := s.SMTP.Validate(); err != nil {
-		// Otherwise get the SMTP requested by name
-		smtp, lookupErr := models.GetSMTPByName(s.SMTP.Name, s.UserId)
+		// Otherwise get the SMTP requested by id, or by a unique name
+		if s.SMTP.Id == 0 {
+			id, rerr := models.ResolveRefID("smtp", 0, s.SMTP.Name, scope, models.ErrSMTPNotFound)
+			if rerr == models.ErrAmbiguousName {
+				JSONResponse(w, models.Response{Success: false, Message: rerr.Error()}, http.StatusBadRequest)
+				return
+			}
+			if rerr != nil {
+				log.Error(err)
+				JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusBadRequest)
+				return
+			}
+			s.SMTP.Id = id
+		}
+		smtp, lookupErr := models.GetSMTP(s.SMTP.Id, scope)
 		// If the Sending Profile doesn't exist, let's err on the side
 		// of caution and assume that the validation failure was more important.
 		if lookupErr != nil {
@@ -134,6 +163,10 @@ func (as *Server) SendTestEmail(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if as.worker == nil {
+		JSONResponse(w, models.Response{Success: false, Message: errMailerDisabled.Error()}, http.StatusServiceUnavailable)
+		return
+	}
 	// Send the test email
 	err = as.worker.SendTestEmail(s)
 	if err != nil {
@@ -149,9 +182,11 @@ func (as *Server) SendTestEmail(w http.ResponseWriter, r *http.Request) {
 func (as *Server) SendTestSMS(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == "POST":
+		scope := scopeFrom(r)
 		s := &models.SMSRequest{
 			ErrorChan: make(chan error),
-			UserId:    ctx.Get(r, "user_id").(int64),
+			UserId:    scope.UserId,
+			TeamId:    scope.TeamId,
 		}
 		err := json.NewDecoder(r.Body).Decode(s)
 		if err != nil {
@@ -161,8 +196,16 @@ func (as *Server) SendTestSMS(w http.ResponseWriter, r *http.Request) {
 
 		storeRequest := false
 
+		if s.SMSTemplate.Id == 0 && s.SMSTemplate.Name != "" {
+			id, err := models.ResolveRefID("sms_templates", 0, s.SMSTemplate.Name, scope, models.ErrSMSTemplateNotFound)
+			if err != nil {
+				JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusBadRequest)
+				return
+			}
+			s.SMSTemplate.Id = id
+		}
 		// If a SMS Template is not specified use a default
-		if s.SMSTemplate.Name == "" {
+		if s.SMSTemplate.Id == 0 {
 			// Default message text
 			text := "This is a test SMS from {{.From}}.\n\n" +
 				"Sent to: {{.Email}}\n" +
@@ -176,11 +219,10 @@ func (as *Server) SendTestSMS(w http.ResponseWriter, r *http.Request) {
 			}
 			s.SMSTemplate = t
 		} else {
-			// Get the SMS Template requested by name
-			s.SMSTemplate, err = models.GetSMSTemplateByName(s.SMSTemplate.Name, s.UserId)
+			s.SMSTemplate, err = models.GetSMSTemplate(s.SMSTemplate.Id, scope)
 			if err == gorm.ErrRecordNotFound {
 				log.WithFields(logrus.Fields{
-					"template": s.SMSTemplate.Name,
+					"template": s.SMSTemplate.Id,
 				}).Error("SMS Template does not exist")
 				JSONResponse(w, models.Response{Success: false, Message: "SMS Template not found"}, http.StatusBadRequest)
 				return
@@ -195,15 +237,28 @@ func (as *Server) SendTestSMS(w http.ResponseWriter, r *http.Request) {
 			storeRequest = true
 		}
 
-		if err := s.SMS.FillStoredSecrets(s.UserId); err != nil {
+		if err := s.SMS.FillStoredSecrets(scope); err != nil {
 			log.Error(err)
 			JSONResponse(w, models.Response{Success: false, Message: "Error loading SMS profile"}, http.StatusInternalServerError)
 			return
 		}
 		// If a complete SMS profile is provided use it
 		if err := s.SMS.Validate(); err != nil {
-			// Otherwise get the SMS profile requested by name
-			sms, lookupErr := models.GetSMSByName(s.SMS.Name, s.UserId)
+			// Otherwise get the SMS profile requested by id, or by a unique name
+			if s.SMS.Id == 0 {
+				id, rerr := models.ResolveRefID("sms_profiles", 0, s.SMS.Name, scope, models.ErrSMSNotFound)
+				if rerr == models.ErrAmbiguousName {
+					JSONResponse(w, models.Response{Success: false, Message: rerr.Error()}, http.StatusBadRequest)
+					return
+				}
+				if rerr != nil {
+					log.Error(err)
+					JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusBadRequest)
+					return
+				}
+				s.SMS.Id = id
+			}
+			sms, lookupErr := models.GetSMS(s.SMS.Id, scope)
 			// If the SMS Profile doesn't exist, let's err on the side
 			// of caution and assume that the validation failure was more important.
 			if lookupErr != nil {
@@ -231,6 +286,10 @@ func (as *Server) SendTestSMS(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
+		if as.worker == nil {
+			JSONResponse(w, models.Response{Success: false, Message: errMailerDisabled.Error()}, http.StatusServiceUnavailable)
+			return
+		}
 		// Process the request
 		err = as.worker.SendTestSMS(s)
 		if err != nil {

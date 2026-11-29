@@ -8,6 +8,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="description" content="Gophish - Phishing Toolkit">
     <meta name="author" content="Jordan Wright (http://github.com/jordan-wright)">
+    {{if .ActiveTeam.Id}}<meta name="team-id" content="{{.ActiveTeam.Id}}">{{end}}
+    <meta name="team-role" content="{{.TeamRole}}">
     <link rel="shortcut icon" href="/images/favicon.ico">
 
     <title>{{ .Title }} - Anglerphish</title>
@@ -100,6 +102,20 @@
                 </button>
                 <img class="navbar-logo" src="/images/logo_inv_small.png" />
                 <a class="navbar-brand" href="/">&nbsp;&nbsp;Anglerphish</a>
+                {{if gt (len .Teams) 1}}
+                <div id="team-switcher" class="dropdown team-switcher">
+                    <button type="button" class="team-switcher-toggle dropdown-toggle" data-toggle="dropdown" title="Active workspace: {{.ActiveTeam.Name}}">
+                        <span class="team-switcher-name">{{.ActiveTeam.Name}}</span>
+                        <i class="fa fa-angle-down"></i>
+                    </button>
+                    <ul class="dropdown-menu">
+                        <li class="dropdown-header">Switch workspace</li>
+                        {{range .Teams}}
+                        <li{{if eq .Id $.ActiveTeam.Id}} class="active"{{end}}><a href="#" data-team-id="{{.Id}}"><i class="fa fa-check"></i>{{.Name}}</a></li>
+                        {{end}}
+                    </ul>
+                </div>
+                {{end}}
             </div>
             <div class="navbar-collapse collapse">
                 <ul class="nav navbar-nav navbar-right">

@@ -533,6 +533,7 @@ function save(idx) {
 }
 
 function dismiss() {
+    setViewMode("#modal", false)
     $("#modal\\.flashes").empty()
     $("#name").val("")
     $("#interface_type").val("SMTP")
@@ -596,7 +597,26 @@ var deleteProfile = function (idx) {
     })
 }
 
+function setViewMode(modal, on) {
+    var $m = $(modal)
+    $m.find("input, select, textarea").prop("disabled", on)
+    $m.find("#modalSubmit, #smsModalSubmit, .sp-reveal, .sp-header-add, .sp-header-remove, #dmiCertRegenerate").toggle(!on)
+}
+
+function viewProfile(idx) {
+    edit(idx)
+    $("#profileModalLabel").text("View Sending Profile")
+    setViewMode("#modal", true)
+}
+
+function viewSMSProfile(idx) {
+    editSMSProfile(idx)
+    $("#smsModalLabel").text("View SMS Profile")
+    setViewMode("#smsModal", true)
+}
+
 function edit(idx) {
+    setViewMode("#modal", false)
     $("#modalSubmit").unbind('click').click(function () {
         save(idx)
     })
@@ -606,6 +626,7 @@ function edit(idx) {
     spOriginal = null
     spSavedId = null
     $("#password").val("")
+    showInUse("#modal", "smtp", idx != -1 ? profiles[idx].id : 0)
     if (idx != -1) {
         $("#profileModalLabel").text("Edit Sending Profile")
         profile = profiles[idx]
@@ -681,7 +702,7 @@ function load() {
                         escapeHtml(profile.name),
                         DMI_TYPES[profile.interface_type] || profile.interface_type,
                         moment(profile.modified_date).format('MMMM Do YYYY, h:mm:ss a'),
-                        "<div class='pull-right'><span data-toggle='modal' data-backdrop='static' data-target='#modal'><button class='btn btn-primary' data-toggle='tooltip' data-placement='left' title='Edit Profile' onclick='edit(" + i + ")'>\
+                        (!canSend() ? "<div class='pull-right'><span data-toggle='modal' data-backdrop='static' data-target='#modal'><button class='btn btn-primary' data-toggle='tooltip' data-placement='left' title='View' onclick='viewProfile(" + i + ")'><i class='fa fa-eye'></i></button></span></div>" : "<div class='pull-right'><span data-toggle='modal' data-backdrop='static' data-target='#modal'><button class='btn btn-primary' data-toggle='tooltip' data-placement='left' title='Edit Profile' onclick='edit(" + i + ")'>\
                     <i class='fa fa-pencil'></i>\
                     </button></span>\
 		    <span data-toggle='modal' data-target='#modal'><button class='btn btn-primary' data-toggle='tooltip' data-placement='left' title='Copy Profile' onclick='copy(" + i + ")'>\
@@ -689,7 +710,7 @@ function load() {
                     </button></span>\
                     <button class='btn btn-danger' data-toggle='tooltip' data-placement='left' title='Delete Profile' onclick='deleteProfile(" + i + ")'>\
                     <i class='fa fa-trash-o'></i>\
-                    </button></div>"
+                    </button></div>")
                     ])
                 })
                 profileTable.rows.add(profileRows).draw()
@@ -751,6 +772,9 @@ function populateSMSProfiles() {
 }
 
 $(document).ready(function () {
+    hideForBuilders(".sp-test-email, button[data-target='#sendTestSMSModal'], #dmiTestBtn")
+    hideForBuilders("#dmiTestGroup")
+    hideForBuilders("#newEmailProfile, #newSMSProfile, #dmiCertRegenerate")
     // Setup multiple modals
     // Code based on http://miles-by-motorcycle.com/static/bootstrap-modal/index.html
     $('.modal').on('hidden.bs.modal', function (event) {
@@ -795,6 +819,9 @@ $(document).ready(function () {
     });
     $('#modal').on('hidden.bs.modal', function (event) {
         dismiss()
+    });
+    $('#smsModal').on('hidden.bs.modal', function (event) {
+        setViewMode("#smsModal", false)
     });
     $("#sendTestEmailModal").on("hidden.bs.modal", function (event) {
         dismissSendTestEmailModal()
@@ -949,6 +976,7 @@ function saveSMSProfile() {
 }
 
 function dismissSMSModal() {
+    setViewMode("#smsModal", false)
     $("#smsModal\\.flashes").empty()
     $("#sms_name").val("")
     $("#sms_provider").val("twilio")
@@ -964,6 +992,8 @@ function dismissSMSModal() {
 }
 
 function editSMSProfile(idx) {
+    setViewMode("#smsModal", false)
+    showInUse("#smsModal", "sms", idx != -1 ? smsProfiles[idx].id : 0)
     $("#smsModalSubmit").unbind('click').click(function() {
         saveSMSProfile()
     })
@@ -1106,7 +1136,7 @@ function loadSMSProfiles() {
                         profile.provider,
                         "<span id='" + balanceCellId + "' class='balance-cell'><i class='fa fa-spinner fa-spin'></i></span>",
                         moment(profile.modified_date).format('MMMM Do YYYY, h:mm:ss a'),
-                        "<div class='pull-right'><span data-toggle='modal' data-backdrop='static' data-target='#smsModal'><button class='btn btn-primary' data-toggle='tooltip' data-placement='left' title='Edit Profile' onclick='editSMSProfile(" + i + ")'>\
+                        (!canSend() ? "<div class='pull-right'><span data-toggle='modal' data-backdrop='static' data-target='#smsModal'><button class='btn btn-primary' data-toggle='tooltip' data-placement='left' title='View' onclick='viewSMSProfile(" + i + ")'><i class='fa fa-eye'></i></button></span></div>" : "<div class='pull-right'><span data-toggle='modal' data-backdrop='static' data-target='#smsModal'><button class='btn btn-primary' data-toggle='tooltip' data-placement='left' title='Edit Profile' onclick='editSMSProfile(" + i + ")'>\
                     <i class='fa fa-pencil'></i>\
                     </button></span>\
 		    <span data-toggle='modal' data-target='#smsModal'><button class='btn btn-primary' data-toggle='tooltip' data-placement='left' title='Copy Profile' onclick='copySMSProfile(" + i + ")'>\
@@ -1114,7 +1144,7 @@ function loadSMSProfiles() {
                     </button></span>\
                     <button class='btn btn-danger' data-toggle='tooltip' data-placement='left' title='Delete Profile' onclick='deleteSMSProfile(" + i + ")'>\
                     <i class='fa fa-trash-o'></i>\
-                    </button></div>"
+                    </button></div>")
                     ])
                 })
                 smsProfileTable.rows.add(smsProfileRows).draw()

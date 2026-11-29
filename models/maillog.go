@@ -34,6 +34,7 @@ var embeddedFileExtensions = []string{".jpg", ".jpeg", ".png", ".gif"}
 type MailLog struct {
 	Id          int64     `json:"-"`
 	UserId      int64     `json:"-"`
+	TeamId      int64     `json:"-" gorm:"column:team_id"`
 	CampaignId  int64     `json:"campaign_id"`
 	RId         string    `json:"id"`
 	SendDate    time.Time `json:"send_date"`
@@ -48,6 +49,7 @@ type MailLog struct {
 func GenerateMailLog(c *Campaign, r *Result, sendDate time.Time) error {
 	m := &MailLog{
 		UserId:     c.UserId,
+		TeamId:     c.TeamId,
 		CampaignId: c.Id,
 		RId:        r.RId,
 		SendDate:   sendDate,
@@ -136,11 +138,15 @@ func (m *MailLog) Success() error {
 	return err
 }
 
+func (m *MailLog) scope() Scope {
+	return Scope{TeamId: m.TeamId, UserId: m.UserId}
+}
+
 // GetDialer returns a dialer based on the maillog campaign's SMTP configuration
 func (m *MailLog) GetDialer() (mailer.Dialer, error) {
 	c := m.cachedCampaign
 	if c == nil {
-		campaign, err := GetCampaignMailContext(m.CampaignId, m.UserId)
+		campaign, err := GetCampaignMailContext(m.CampaignId, m.scope())
 		if err != nil {
 			return nil, err
 		}
@@ -160,7 +166,7 @@ func (m *MailLog) CacheCampaign(campaign *Campaign) error {
 }
 
 func (m *MailLog) GetSmtpFrom() (string, error) {
-	c, err := GetCampaign(m.CampaignId, m.UserId)
+	c, err := GetCampaign(m.CampaignId, m.scope())
 	if err != nil {
 		return "", err
 	}
@@ -180,7 +186,7 @@ func (m *MailLog) Generate(msg *gomail.Message) error {
 	}
 	c := m.cachedCampaign
 	if c == nil {
-		campaign, err := GetCampaignMailContext(m.CampaignId, m.UserId)
+		campaign, err := GetCampaignMailContext(m.CampaignId, m.scope())
 		if err != nil {
 			return err
 		}
@@ -197,7 +203,7 @@ func (m *MailLog) Generate(msg *gomail.Message) error {
 	msg.SetAddressHeader("From", f.Address, f.Name)
 
 	recipientForTemplate := r.BaseRecipient
-	if gv, gvErr := GetGlobalVariables(m.UserId); gvErr == nil {
+	if gv, gvErr := GetGlobalVariables(m.scope()); gvErr == nil {
 		gv.ApplyTo(&recipientForTemplate)
 	}
 	ptx, err := NewPhishingTemplateContext(c, recipientForTemplate, r.RId)
@@ -430,8 +436,8 @@ func addAttachment(msg *gomail.Message, a *Attachment, ptx PhishingTemplateConte
 // ResendFailedEmailsInCampaign re-queues all results in Error or Retrying status
 // for the given campaign by replacing existing MailLog rows and resetting their
 // status to StatusSending. Returns the number of emails re-queued.
-func ResendFailedEmailsInCampaign(cid, uid int64) (int, error) {
-	c, err := GetCampaign(cid, uid)
+func ResendFailedEmailsInCampaign(cid int64, s Scope) (int, error) {
+	c, err := GetCampaign(cid, s)
 	if err != nil {
 		return 0, err
 	}
@@ -463,7 +469,8 @@ func ResendFailedEmailsInCampaign(cid, uid int64) (int, error) {
 		}
 
 		m := MailLog{
-			UserId:      uid,
+			UserId:      c.UserId,
+			TeamId:      c.TeamId,
 			CampaignId:  cid,
 			RId:         r.RId,
 			SendDate:    time.Now().UTC(),
@@ -498,8 +505,8 @@ func ResendFailedEmailsInCampaign(cid, uid int64) (int, error) {
 
 // ResendFailedEmail re-queues a single failed email result (identified by rid)
 // within the given campaign for re-sending. Works for both Error and Retrying results.
-func ResendFailedEmail(cid int64, rid string, uid int64) error {
-	c, err := GetCampaign(cid, uid)
+func ResendFailedEmail(cid int64, rid string, s Scope) error {
+	c, err := GetCampaign(cid, s)
 	if err != nil {
 		return err
 	}
@@ -530,7 +537,8 @@ func ResendFailedEmail(cid int64, rid string, uid int64) error {
 	}
 
 	m := MailLog{
-		UserId:      uid,
+		UserId:      c.UserId,
+		TeamId:      c.TeamId,
 		CampaignId:  cid,
 		RId:         r.RId,
 		SendDate:    time.Now().UTC(),

@@ -15,6 +15,7 @@ type dialerWorker struct {
 	smtp    models.SMTP
 	dialErr error
 	called  bool
+	req     *models.EmailRequest
 }
 
 func (w *dialerWorker) Start()                               {}
@@ -23,6 +24,7 @@ func (w *dialerWorker) SendTestSMS(*models.SMSRequest) error { return nil }
 func (w *dialerWorker) SendTestEmail(s *models.EmailRequest) error {
 	w.called = true
 	w.smtp = s.SMTP
+	w.req = s
 	d, err := s.GetDialer()
 	if err == nil && d == nil {
 		err = errors.New("nil dialer")
@@ -111,7 +113,7 @@ func TestDMITestEmailTypedSecretOverridesSaved(t *testing.T) {
 	if w.smtp.DMISecret != "new-secret" {
 		t.Fatalf("expected typed secret, got %q", w.smtp.DMISecret)
 	}
-	stored, err := models.GetSMTP(s.Id, 1)
+	stored, err := models.GetSMTP(s.Id, defaultScope())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +125,7 @@ func TestDMITestEmailTypedSecretOverridesSaved(t *testing.T) {
 func TestDMITestEmailCertificateSaved(t *testing.T) {
 	tc, w := setupDialerTest(t)
 	s := createDMIProfile(t, tc, "ms cert", dmi.AuthCertificate)
-	stored, err := models.GetSMTP(s.Id, 1)
+	stored, err := models.GetSMTP(s.Id, defaultScope())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,11 +185,12 @@ func TestDMITestEmailOperatorKey(t *testing.T) {
 	}
 }
 
-func TestDMITestEmailOtherUsersProfile(t *testing.T) {
+func TestDMITestEmailOtherTeamsProfile(t *testing.T) {
 	tc, w := setupDialerTest(t)
 	s := createDMIProfile(t, tc, "admin profile", dmi.AuthClientSecret)
 	cert := createDMIProfile(t, tc, "admin cert", dmi.AuthCertificate)
 	other := createUnpriviledgedUser(t, models.RoleUser)
+	moveToNewTeam(t, other, "B")
 	for _, smtp := range []map[string]interface{}{
 		{"id": s.Id, "name": "x", "interface_type": models.InterfaceMS365DMI, "dmi_auth_method": dmi.AuthClientSecret},
 		{"name": s.Name, "interface_type": models.InterfaceMS365DMI, "dmi_auth_method": dmi.AuthClientSecret},
@@ -195,7 +198,7 @@ func TestDMITestEmailOtherUsersProfile(t *testing.T) {
 	} {
 		code, body := sendDMITest(t, tc, other.ApiKey, smtp)
 		if code != http.StatusBadRequest || w.called {
-			t.Fatalf("another user's profile was used: %d %s", code, body)
+			t.Fatalf("another team's profile was used: %d %s", code, body)
 		}
 	}
 }

@@ -94,7 +94,7 @@ func (s *ModelsSuite) TestMailLogBackoff(ch *check.C) {
 		ch.Assert(result.Status, check.Equals, StatusRetry)
 	}
 	// Get our updated campaign and check for the added event
-	campaign, err = GetCampaign(campaign.Id, int64(1))
+	campaign, err = GetCampaign(campaign.Id, s.scope())
 	ch.Assert(err, check.Equals, nil)
 
 	// We expect MaxSendAttempts + the initial campaign created event
@@ -127,7 +127,7 @@ func (s *ModelsSuite) TestMailLogError(ch *check.C) {
 	ch.Assert(result.Status, check.Equals, Error)
 
 	// Get our updated campaign and check for the added event
-	campaign, err = GetCampaign(campaign.Id, int64(1))
+	campaign, err = GetCampaign(campaign.Id, s.scope())
 	ch.Assert(err, check.Equals, nil)
 
 	expectedEventLength := 2
@@ -169,7 +169,7 @@ func (s *ModelsSuite) TestMailLogSuccess(ch *check.C) {
 	ch.Assert(result.Status, check.Equals, EventSent)
 
 	// Get our updated campaign and check for the added event
-	campaign, err = GetCampaign(campaign.Id, int64(1))
+	campaign, err = GetCampaign(campaign.Id, s.scope())
 	ch.Assert(err, check.Equals, nil)
 
 	expectedEventLength := 2
@@ -195,6 +195,7 @@ func (s *ModelsSuite) TestGenerateMailLog(ch *check.C) {
 	campaign := Campaign{
 		Id:     1,
 		UserId: 1,
+		TeamId: s.scope().TeamId,
 	}
 	result := Result{
 		RId: "abc1234",
@@ -217,6 +218,7 @@ func (s *ModelsSuite) TestMailLogGetSmtpFrom(ch *check.C) {
 	template := Template{
 		Name:           "OverrideSmtpFrom",
 		UserId:         1,
+		TeamId:         s.scope().TeamId,
 		Text:           "dummytext",
 		HTML:           "Dummyhtml",
 		Subject:        "Dummysubject",
@@ -226,7 +228,7 @@ func (s *ModelsSuite) TestMailLogGetSmtpFrom(ch *check.C) {
 	campaign := s.createCampaignDependencies(ch)
 	campaign.Template = template
 
-	ch.Assert(PostCampaign(&campaign, campaign.UserId), check.Equals, nil)
+	ch.Assert(PostCampaign(&campaign, s.scope()), check.Equals, nil)
 	result := campaign.Results[0]
 
 	m := &MailLog{}
@@ -283,6 +285,7 @@ func (s *ModelsSuite) TestURLTemplateRendering(ch *check.C) {
 	template := Template{
 		Name:    "URLTemplate",
 		UserId:  1,
+		TeamId:  s.scope().TeamId,
 		Text:    "{{.URL}}",
 		HTML:    "{{.URL}}",
 		Subject: "{{.URL}}",
@@ -292,7 +295,7 @@ func (s *ModelsSuite) TestURLTemplateRendering(ch *check.C) {
 	campaign.URL = "http://127.0.0.1/{{.Email}}/"
 	campaign.Template = template
 
-	ch.Assert(PostCampaign(&campaign, campaign.UserId), check.Equals, nil)
+	ch.Assert(PostCampaign(&campaign, s.scope()), check.Equals, nil)
 	result := campaign.Results[0]
 	expectedURL := fmt.Sprintf("http://127.0.0.1/%s/?%s=%s", result.Email, RecipientParameter, result.RId)
 
@@ -309,7 +312,7 @@ func (s *ModelsSuite) TestMailLogGenerateEmptySubject(ch *check.C) {
 	// campaign := s.createCampaign(ch)
 	campaign := s.createCampaignDependencies(ch, "") // specify empty subject
 	// Setup and "launch" our campaign
-	ch.Assert(PostCampaign(&campaign, campaign.UserId), check.Equals, nil)
+	ch.Assert(PostCampaign(&campaign, s.scope()), check.Equals, nil)
 	result := campaign.Results[0]
 
 	expected := &email.Email{
@@ -355,7 +358,7 @@ func (s *ModelsSuite) TestEmbedAttachment(ch *check.C) {
 		},
 	}
 	PutTemplate(&campaign.Template)
-	ch.Assert(PostCampaign(&campaign, campaign.UserId), check.Equals, nil)
+	ch.Assert(PostCampaign(&campaign, s.scope()), check.Equals, nil)
 	got := s.emailFromFirstMailLog(campaign, ch)
 
 	// The email package simply ignores attachments where the Content-Disposition header is set
@@ -375,7 +378,7 @@ func (s *ModelsSuite) TestTemplatedAttachmentFilename(ch *check.C) {
 		},
 	}
 	PutTemplate(&campaign.Template)
-	ch.Assert(PostCampaign(&campaign, campaign.UserId), check.Equals, nil)
+	ch.Assert(PostCampaign(&campaign, s.scope()), check.Equals, nil)
 	result := campaign.Results[0]
 	got := s.emailFromFirstMailLog(campaign, ch)
 
@@ -414,7 +417,7 @@ func (s *ModelsSuite) TestAttachmentFilenameSanitizedInMessage(ch *check.C) {
 		},
 	}
 	PutTemplate(&campaign.Template)
-	ch.Assert(PostCampaign(&campaign, campaign.UserId), check.Equals, nil)
+	ch.Assert(PostCampaign(&campaign, s.scope()), check.Equals, nil)
 	got := s.emailFromFirstMailLog(campaign, ch)
 
 	ch.Assert(got.Attachments, check.HasLen, 1)
@@ -453,7 +456,7 @@ func (s *ModelsSuite) TestResendFailedEmailsInCampaign(c *check.C) {
 	err = m.Error(fmt.Errorf("test smtp error"))
 	c.Assert(err, check.Equals, nil)
 
-	count, err := ResendFailedEmailsInCampaign(campaign.Id, campaign.UserId)
+	count, err := ResendFailedEmailsInCampaign(campaign.Id, s.scope())
 	c.Assert(err, check.Equals, nil)
 	c.Assert(count, check.Equals, 1)
 
@@ -482,7 +485,7 @@ func (s *ModelsSuite) TestResendFailedEmailsInCampaign_Retrying(c *check.C) {
 	c.Assert(err, check.Equals, nil)
 	c.Assert(result.Status, check.Equals, StatusRetry)
 
-	count, err := ResendFailedEmailsInCampaign(campaign.Id, campaign.UserId)
+	count, err := ResendFailedEmailsInCampaign(campaign.Id, s.scope())
 	c.Assert(err, check.Equals, nil)
 	c.Assert(count, check.Equals, 1)
 
@@ -500,10 +503,10 @@ func (s *ModelsSuite) TestResendFailedEmailsInCampaign_Retrying(c *check.C) {
 
 func (s *ModelsSuite) TestResendFailedEmailsInCampaign_NotInProgress(c *check.C) {
 	campaign := s.createCampaign(c)
-	err := CompleteCampaign(campaign.Id, campaign.UserId)
+	err := CompleteCampaign(campaign.Id, s.scope())
 	c.Assert(err, check.Equals, nil)
 
-	_, err = ResendFailedEmailsInCampaign(campaign.Id, campaign.UserId)
+	_, err = ResendFailedEmailsInCampaign(campaign.Id, s.scope())
 	c.Assert(err, check.Not(check.IsNil))
 	c.Assert(err.Error(), check.Equals, "campaign must be In Progress to resend emails")
 }
@@ -511,7 +514,7 @@ func (s *ModelsSuite) TestResendFailedEmailsInCampaign_NotInProgress(c *check.C)
 func (s *ModelsSuite) TestResendFailedEmailsInCampaign_NoFailed(c *check.C) {
 	campaign := s.createCampaign(c)
 
-	count, err := ResendFailedEmailsInCampaign(campaign.Id, campaign.UserId)
+	count, err := ResendFailedEmailsInCampaign(campaign.Id, s.scope())
 	c.Assert(err, check.Equals, nil)
 	c.Assert(count, check.Equals, 0)
 }
@@ -526,7 +529,7 @@ func (s *ModelsSuite) TestResendFailedEmail(c *check.C) {
 	err = m.Error(fmt.Errorf("test smtp error"))
 	c.Assert(err, check.Equals, nil)
 
-	err = ResendFailedEmail(campaign.Id, result.RId, campaign.UserId)
+	err = ResendFailedEmail(campaign.Id, result.RId, s.scope())
 	c.Assert(err, check.Equals, nil)
 
 	result, err = GetResult(result.RId)
@@ -545,7 +548,7 @@ func (s *ModelsSuite) TestResendFailedEmail_NotFailed(c *check.C) {
 	result := campaign.Results[0]
 
 	// Result is in "Sending" state — not a failed state
-	err := ResendFailedEmail(campaign.Id, result.RId, campaign.UserId)
+	err := ResendFailedEmail(campaign.Id, result.RId, s.scope())
 	c.Assert(err, check.Not(check.IsNil))
 	c.Assert(err.Error(), check.Equals, "result is not in a failed state")
 }

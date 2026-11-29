@@ -28,7 +28,7 @@ type PersonStats struct {
 	FirstName        string    `json:"first_name"`
 	LastName         string    `json:"last_name"`
 	Position         string    `json:"position"`
-	Groups           []string  `json:"groups"` // names of the user's groups the person is currently in
+	Groups           []string  `json:"groups"` // names of the team's groups the person is currently in
 	Sent             int64     `json:"sent"`
 	Opened           int64     `json:"opened"`
 	Clicked          int64     `json:"clicked"`
@@ -53,7 +53,7 @@ type PersonCampaign struct {
 }
 
 // ErrPeopleFilterNotFound is returned when a filter names a campaign set or
-// group that doesn't exist or belongs to another user.
+// group that doesn't exist or belongs to another team.
 var ErrPeopleFilterNotFound = errors.New("campaign set or group not found")
 
 type personResultRow struct {
@@ -117,11 +117,11 @@ func peoplePct(n, d int64) float64 {
 	return math.Round(float64(n)*1000/float64(d)) / 10
 }
 
-// peopleCampaignScope returns a subquery selecting the ids of the user's
+// peopleCampaignScope returns a subquery selecting the ids of the team's
 // campaigns that match the filter. It is passed as a subquery rather than an
 // expanded id list to stay under SQLite's bound variable limit.
-func peopleCampaignScope(uid int64, f PeopleFilter) *gorm.SqlExpr {
-	q := db.Table("campaigns").Select("id").Where("user_id = ?", uid)
+func peopleCampaignScope(s Scope, f PeopleFilter) *gorm.SqlExpr {
+	q := db.Table("campaigns").Select("id").Where("team_id = ?", s.TeamId)
 	if !f.From.IsZero() {
 		q = q.Where("launch_date >= ?", f.From.UTC())
 	}
@@ -136,11 +136,11 @@ func peopleCampaignScope(uid int64, f PeopleFilter) *gorm.SqlExpr {
 
 // peopleGroupKeys returns the keys of the group's current members, or nil if
 // the filter has no group. It also checks that any campaign set or group in
-// the filter belongs to the user.
-func peopleGroupKeys(uid int64, f PeopleFilter) (map[string]bool, error) {
+// the filter belongs to the team.
+func peopleGroupKeys(s Scope, f PeopleFilter) (map[string]bool, error) {
 	if f.CampaignSetId != 0 {
 		var n int64
-		err := db.Table("campaign_sets").Where("id = ? AND user_id = ?", f.CampaignSetId, uid).Count(&n).Error
+		err := db.Table("campaign_sets").Where("id = ? AND team_id = ?", f.CampaignSetId, s.TeamId).Count(&n).Error
 		if err != nil {
 			log.Error(err)
 			return nil, err
@@ -152,7 +152,7 @@ func peopleGroupKeys(uid int64, f PeopleFilter) (map[string]bool, error) {
 	if f.GroupId == 0 {
 		return nil, nil
 	}
-	g, err := GetGroup(f.GroupId, uid)
+	g, err := GetGroup(f.GroupId, s)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrPeopleFilterNotFound
@@ -168,14 +168,14 @@ func peopleGroupKeys(uid int64, f PeopleFilter) (map[string]bool, error) {
 	return keys, nil
 }
 
-// peopleCurrentGroups returns, per person key, the sorted names of the user's
+// peopleCurrentGroups returns, per person key, the sorted names of the team's
 // groups that person is currently a member of.
 //
 // "groups" is a reserved word in MySQL 8, so the table is only ever named
 // through db.Table, which quotes it for the dialect, never in raw SQL.
-func peopleCurrentGroups(uid int64) (map[string][]string, error) {
+func peopleCurrentGroups(s Scope) (map[string][]string, error) {
 	var groupRows []personGroupRow
-	err := db.Table("groups").Select("id, name").Where("user_id = ?", uid).Scan(&groupRows).Error
+	err := db.Table("groups").Select("id, name").Where("team_id = ?", s.TeamId).Scan(&groupRows).Error
 	if err != nil {
 		log.Error(err)
 		return nil, err
@@ -227,8 +227,8 @@ func peopleCurrentGroups(uid int64) (map[string][]string, error) {
 // (with flags derived the same way as buildRecipientStats), and the recipient
 // details from their most recent campaign. An empty key loads everyone;
 // otherwise only that person is loaded.
-func loadPersonCampaigns(uid int64, f PeopleFilter, key string) (map[string][]PersonCampaign, map[string]BaseRecipient, error) {
-	groupKeys, err := peopleGroupKeys(uid, f)
+func loadPersonCampaigns(s Scope, f PeopleFilter, key string) (map[string][]PersonCampaign, map[string]BaseRecipient, error) {
+	groupKeys, err := peopleGroupKeys(s, f)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -241,7 +241,7 @@ func loadPersonCampaigns(uid int64, f PeopleFilter, key string) (map[string][]Pe
 
 	var campaignRows []personCampaignRow
 	err = db.Table("campaigns").Select("id, name, launch_date").
-		Where("id IN ?", peopleCampaignScope(uid, f)).Scan(&campaignRows).Error
+		Where("id IN ?", peopleCampaignScope(s, f)).Scan(&campaignRows).Error
 	if err != nil {
 		log.Error(err)
 		return nil, nil, err
@@ -253,7 +253,7 @@ func loadPersonCampaigns(uid int64, f PeopleFilter, key string) (map[string][]Pe
 
 	resultQuery := db.Table("results").
 		Select("campaign_id, email, phone, first_name, last_name, position, status, reported, replied, sms_target").
-		Where("campaign_id IN ?", peopleCampaignScope(uid, f))
+		Where("campaign_id IN ?", peopleCampaignScope(s, f))
 	if key != "" {
 		resultQuery = resultQuery.Where("LOWER(TRIM(email)) = ? OR phone = ?", key, key)
 	}
@@ -285,7 +285,7 @@ func loadPersonCampaigns(uid int64, f PeopleFilter, key string) (map[string][]Pe
 
 	eventQuery := db.Table("events").
 		Select("campaign_id, LOWER(email) AS email, message").
-		Where("campaign_id IN ?", peopleCampaignScope(uid, f)).
+		Where("campaign_id IN ?", peopleCampaignScope(s, f)).
 		Where("email <> ''").
 		Where("message IN (?)", trackedEventMessages())
 	if key != "" {
@@ -380,15 +380,15 @@ func loadPersonCampaigns(uid int64, f PeopleFilter, key string) (map[string][]Pe
 	return people, recipients, nil
 }
 
-// GetPeopleStats returns per-person stats across the user's campaigns that
+// GetPeopleStats returns per-person stats across the team's campaigns that
 // match the filter, sorted by failures (most first), then key. People who
 // were never sent a matching campaign are omitted.
-func GetPeopleStats(uid int64, f PeopleFilter) ([]PersonStats, error) {
-	people, recipients, err := loadPersonCampaigns(uid, f, "")
+func GetPeopleStats(s Scope, f PeopleFilter) ([]PersonStats, error) {
+	people, recipients, err := loadPersonCampaigns(s, f, "")
 	if err != nil {
 		return nil, err
 	}
-	groups, err := peopleCurrentGroups(uid)
+	groups, err := peopleCurrentGroups(s)
 	if err != nil {
 		return nil, err
 	}
@@ -443,13 +443,13 @@ func GetPeopleStats(uid int64, f PeopleFilter) ([]PersonStats, error) {
 
 // GetPersonTimeline returns the matching campaigns sent to the person with
 // the given key (email or phone, case-insensitive), newest first.
-func GetPersonTimeline(uid int64, key string, f PeopleFilter) ([]PersonCampaign, error) {
+func GetPersonTimeline(s Scope, key string, f PeopleFilter) ([]PersonCampaign, error) {
 	key = personKey(key, key)
 	timeline := []PersonCampaign{}
 	if key == "" {
 		return timeline, nil
 	}
-	people, _, err := loadPersonCampaigns(uid, f, key)
+	people, _, err := loadPersonCampaigns(s, f, key)
 	if err != nil {
 		return nil, err
 	}

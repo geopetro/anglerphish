@@ -627,6 +627,8 @@ function exportTrackedRequestsCSV() {
 }
 
 $(document).ready(function() {
+    if (!$("#trackedPane").length) { return; }
+
     $('#monitorTabs a[href="#trackedPane"]').on('shown.bs.tab', function() {
         loadTrackedRequests();
     });

@@ -6,18 +6,16 @@ import (
 	"strconv"
 	"time"
 
-	ctx "github.com/gophish/gophish/context"
 	log "github.com/gophish/gophish/logger"
 	"github.com/gophish/gophish/models"
 	"github.com/gorilla/mux"
-	"github.com/jinzhu/gorm"
 )
 
 // Pages handles requests for the /api/pages/ endpoint
 func (as *Server) Pages(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == "GET":
-		ps, err := models.GetPages(ctx.Get(r, "user_id").(int64))
+		ps, err := models.GetPages(scopeFrom(r))
 		if err != nil {
 			log.Error(err)
 		}
@@ -36,7 +34,7 @@ func (as *Server) Pages(w http.ResponseWriter, r *http.Request) {
 			JSONResponse(w, models.Response{Success: false, Message: "No page IDs provided"}, http.StatusBadRequest)
 			return
 		}
-		err = models.DeletePages(req.IDs, ctx.Get(r, "user_id").(int64))
+		err = models.DeletePages(req.IDs, scopeFrom(r))
 		if err != nil {
 			JSONResponse(w, models.Response{Success: false, Message: "Error deleting pages: " + err.Error()}, http.StatusInternalServerError)
 			return
@@ -51,16 +49,18 @@ func (as *Server) Pages(w http.ResponseWriter, r *http.Request) {
 			JSONResponse(w, models.Response{Success: false, Message: "Invalid request"}, http.StatusBadRequest)
 			return
 		}
-		// Check to make sure the name is unique
-		_, err = models.GetPageByName(p.Name, ctx.Get(r, "user_id").(int64))
-		if err != gorm.ErrRecordNotFound {
-			JSONResponse(w, models.Response{Success: false, Message: "Page name already in use"}, http.StatusConflict)
-			log.Error(err)
+		p.ModifiedDate = time.Now().UTC()
+		p.TeamId = scopeFrom(r).TeamId
+		p.UserId = scopeFrom(r).UserId
+		err = models.PostPage(&p)
+		if err == models.ErrPageNameInUse {
+			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusConflict)
 			return
 		}
-		p.ModifiedDate = time.Now().UTC()
-		p.UserId = ctx.Get(r, "user_id").(int64)
-		err = models.PostPage(&p)
+		if err == models.ErrMFAMessageNoCode || err == models.ErrMFAMessageTooLong {
+			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusBadRequest)
+			return
+		}
 		if err != nil {
 			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusInternalServerError)
 			return
@@ -74,7 +74,7 @@ func (as *Server) Pages(w http.ResponseWriter, r *http.Request) {
 func (as *Server) Page(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	id, _ := strconv.ParseInt(vars["id"], 0, 64)
-	p, err := models.GetPage(id, ctx.Get(r, "user_id").(int64))
+	p, err := models.GetPage(id, scopeFrom(r))
 	if err != nil {
 		JSONResponse(w, models.Response{Success: false, Message: "Page not found"}, http.StatusNotFound)
 		return
@@ -83,7 +83,7 @@ func (as *Server) Page(w http.ResponseWriter, r *http.Request) {
 	case r.Method == "GET":
 		JSONResponse(w, p, http.StatusOK)
 	case r.Method == "DELETE":
-		err = models.DeletePage(id, ctx.Get(r, "user_id").(int64))
+		err = models.DeletePage(id, scopeFrom(r))
 		if err != nil {
 			JSONResponse(w, models.Response{Success: false, Message: "Error deleting page"}, http.StatusInternalServerError)
 			return
@@ -100,8 +100,17 @@ func (as *Server) Page(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		p.ModifiedDate = time.Now().UTC()
-		p.UserId = ctx.Get(r, "user_id").(int64)
+		p.TeamId = scopeFrom(r).TeamId
+		p.UserId = scopeFrom(r).UserId
 		err = models.PutPage(&p)
+		if err == models.ErrPageNameInUse {
+			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusConflict)
+			return
+		}
+		if err == models.ErrMFAMessageNoCode || err == models.ErrMFAMessageTooLong {
+			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusBadRequest)
+			return
+		}
 		if err != nil {
 			JSONResponse(w, models.Response{Success: false, Message: "Error updating page: " + err.Error()}, http.StatusInternalServerError)
 			return

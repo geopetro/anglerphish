@@ -55,3 +55,30 @@ func TestCampaignSetSummaryRequiresAuth(t *testing.T) {
 		t.Fatalf("expected an auth failure without an API key, got 200")
 	}
 }
+
+func TestDraftCampaignSetOtherTeamNotFound(t *testing.T) {
+	tc := setupTest(t)
+	body := campaignRefs(t, "draft campaign")
+	w := encryptionRequest(t, tc, tc.apiKey, http.MethodPost, "/api/draft_campaign_sets/", map[string]interface{}{
+		"name": "owned draft", "draft_campaigns": []map[string]interface{}{body},
+	})
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create draft: %d %s", w.Code, w.Body.String())
+	}
+	dcs := models.DraftCampaignSet{}
+	if err := json.Unmarshal(w.Body.Bytes(), &dcs); err != nil {
+		t.Fatal(err)
+	}
+	other := createUnpriviledgedUser(t, models.RoleUser)
+	moveToNewTeam(t, other, "B")
+	path := fmt.Sprintf("/api/draft_campaign_sets/%d", dcs.Id)
+	if w := encryptionRequest(t, tc, other.ApiKey, http.MethodPut, path, map[string]interface{}{"name": "taken"}); w.Code != http.StatusNotFound {
+		t.Fatalf("PUT by another team: expected 404, got %d %s", w.Code, w.Body.String())
+	}
+	if w := encryptionRequest(t, tc, other.ApiKey, http.MethodDelete, path, nil); w.Code != http.StatusNotFound {
+		t.Fatalf("DELETE by another team: expected 404, got %d %s", w.Code, w.Body.String())
+	}
+	if _, err := models.GetDraftCampaignSet(dcs.Id, defaultScope()); err != nil {
+		t.Fatalf("owner's draft was changed: %v", err)
+	}
+}

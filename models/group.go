@@ -17,7 +17,8 @@ import (
 // Groups contain 1..* Targets
 type Group struct {
 	Id           int64     `json:"id"`
-	UserId       int64     `json:"-"`
+	UserId       int64     `json:"created_by"`
+	TeamId       int64     `json:"-" gorm:"column:team_id"`
 	Name         string    `json:"name"`
 	ModifiedDate time.Time `json:"modified_date"`
 	Locked       bool      `json:"locked"`
@@ -39,6 +40,7 @@ type GroupSummary struct {
 	ModifiedDate time.Time `json:"modified_date"`
 	Locked       bool      `json:"locked"`
 	NumTargets   int64     `json:"num_targets"`
+	CreatedBy    int64     `json:"created_by"`
 }
 
 // GroupTarget is used for a many-to-many relationship between 1..* Groups and 1..* Targets
@@ -97,6 +99,9 @@ var ErrEmailNotSpecified = errors.New("No email address specified")
 // ErrGroupNameNotSpecified is thrown when a group name is not specified
 var ErrGroupNameNotSpecified = errors.New("Group name not specified")
 
+// ErrGroupNameInUse is returned when another group of the team has the name.
+var ErrGroupNameInUse = errors.New("Group name already in use")
+
 // ErrNoTargetsSpecified is thrown when no targets are specified by the user
 var ErrNoTargetsSpecified = errors.New("No targets specified")
 
@@ -111,10 +116,10 @@ func (g *Group) Validate() error {
 	return nil
 }
 
-// GetGroups returns the groups owned by the given user.
-func GetGroups(uid int64) ([]Group, error) {
+// GetGroups returns the groups of the scope's team.
+func GetGroups(s Scope) ([]Group, error) {
 	gs := []Group{}
-	err := db.Where("user_id=?", uid).Find(&gs).Error
+	err := db.Where("team_id=?", s.TeamId).Find(&gs).Error
 	if err != nil {
 		log.Error(err)
 		return gs, err
@@ -128,21 +133,20 @@ func GetGroups(uid int64) ([]Group, error) {
 	return gs, nil
 }
 
-// GetGroupSummaries returns the summaries for the groups
-// created by the given uid.
-func GetGroupSummaries(uid int64) (GroupSummaries, error) {
+// GetGroupSummaries returns the summaries for the groups of the scope's team.
+func GetGroupSummaries(s Scope) (GroupSummaries, error) {
 	gs := GroupSummaries{}
-	query := db.Table("groups").Where("user_id=?", uid)
-	err := query.Select("id, name, modified_date, locked").Scan(&gs.Groups).Error
+	query := db.Table("groups").Where("team_id=?", s.TeamId)
+	err := query.Select("id, name, modified_date, locked, user_id as created_by").Scan(&gs.Groups).Error
 	if err != nil {
 		log.Error(err)
 		return gs, err
 	}
 
 	log.WithFields(logrus.Fields{
-		"user_id":      uid,
+		"team_id":      s.TeamId,
 		"groups_count": len(gs.Groups),
-	}).Info("Fetched groups for user")
+	}).Info("Fetched groups for team")
 
 	for i := range gs.Groups {
 		// Get the count of targets for this group
@@ -206,10 +210,10 @@ func countTargetsWithPhone(targets []Target) int {
 	return count
 }
 
-// GetGroup returns the group, if it exists, specified by the given id and user_id.
-func GetGroup(id int64, uid int64) (Group, error) {
+// GetGroup returns the group with the given id in the scope's team.
+func GetGroup(id int64, s Scope) (Group, error) {
 	g := Group{}
-	err := db.Where("user_id=? and id=?", uid, id).Find(&g).Error
+	err := db.Where("team_id=? and id=?", s.TeamId, id).Find(&g).Error
 	if err != nil {
 		log.Error(err)
 		return g, err
@@ -222,10 +226,10 @@ func GetGroup(id int64, uid int64) (Group, error) {
 }
 
 // GetGroupSummary returns the summary for the requested group
-func GetGroupSummary(id int64, uid int64) (GroupSummary, error) {
+func GetGroupSummary(id int64, s Scope) (GroupSummary, error) {
 	g := GroupSummary{}
-	query := db.Table("groups").Where("user_id=? and id=?", uid, id)
-	err := query.Select("id, name, modified_date, locked").Scan(&g).Error
+	query := db.Table("groups").Where("team_id=? and id=?", s.TeamId, id)
+	err := query.Select("id, name, modified_date, locked, user_id as created_by").Scan(&g).Error
 	if err != nil {
 		log.Error(err)
 		return g, err
@@ -238,10 +242,10 @@ func GetGroupSummary(id int64, uid int64) (GroupSummary, error) {
 	return g, nil
 }
 
-// GetGroupByName returns the group, if it exists, specified by the given name and user_id.
-func GetGroupByName(n string, uid int64) (Group, error) {
+// GetGroupByName returns the group with the given name in the scope's team.
+func GetGroupByName(n string, s Scope) (Group, error) {
 	g := Group{}
-	err := db.Where("user_id=? and name=?", uid, n).Find(&g).Error
+	err := db.Where("team_id=? and name=?", s.TeamId, n).Find(&g).Error
 	if err != nil {
 		log.Error(err)
 		return g, err
@@ -255,7 +259,11 @@ func GetGroupByName(n string, uid int64) (Group, error) {
 
 // PostGroup creates a new group in the database.
 func PostGroup(g *Group) error {
+	g.Id = 0
 	if err := g.Validate(); err != nil {
+		return err
+	}
+	if err := checkNameFree("groups", g.Name, Scope{TeamId: g.TeamId}, 0, ErrGroupNameInUse); err != nil {
 		return err
 	}
 	// Insert the group into the DB
@@ -267,7 +275,7 @@ func PostGroup(g *Group) error {
 		return err
 	}
 	for _, t := range g.Targets {
-		err = insertTargetIntoGroup(tx, t, g.Id)
+		err = insertTargetIntoGroup(tx, t, g.Id, g.TeamId)
 		if err != nil {
 			tx.Rollback()
 			log.Error(err)
@@ -283,9 +291,16 @@ func PostGroup(g *Group) error {
 	return nil
 }
 
-// PutGroup updates the given group if found in the database.
+// PutGroup updates the given group if found in g.TeamId. The creator is kept.
 func PutGroup(g *Group) error {
 	if err := g.Validate(); err != nil {
+		return err
+	}
+	var err error
+	if g.UserId, err = teamRowCreator("groups", g.Id, g.TeamId); err != nil {
+		return err
+	}
+	if err = checkNameFree("groups", g.Name, Scope{TeamId: g.TeamId}, g.Id, ErrGroupNameInUse); err != nil {
 		return err
 	}
 	// Fetch group's existing targets from database.
@@ -409,16 +424,17 @@ func PutGroup(g *Group) error {
 			continue
 		}
 		// Otherwise, add target if not in database
-		err = insertTargetIntoGroup(tx, nt, g.Id)
+		err = insertTargetIntoGroup(tx, nt, g.Id, g.TeamId)
 		if err != nil {
 			log.Error(err)
 			tx.Rollback()
 			return err
 		}
 	}
-	err = tx.Save(g).Error
+	err = tx.Where("team_id=?", g.TeamId).Save(g).Error
 	if err != nil {
 		log.Error(err)
+		tx.Rollback()
 		return err
 	}
 	err = tx.Commit().Error
@@ -429,24 +445,36 @@ func PutGroup(g *Group) error {
 	return nil
 }
 
-// ToggleGroupLock flips the locked flag for the given group.
-func ToggleGroupLock(id int64, uid int64) (Group, error) {
+// ToggleGroupLock flips the locked flag for the given group. Unlocking needs
+// allowUnlock, otherwise ErrBuilderCannotSend is returned and nothing changes.
+func ToggleGroupLock(id int64, s Scope, allowUnlock bool) (Group, error) {
 	g := Group{}
-	err := db.Where("user_id=? and id=?", uid, id).Find(&g).Error
-	if err != nil {
+	tx := db.Begin()
+	if err := tx.Where("team_id=? and id=?", s.TeamId, id).Find(&g).Error; err != nil {
+		tx.Rollback()
 		return g, err
 	}
+	if g.Locked && !allowUnlock {
+		tx.Rollback()
+		return g, ErrBuilderCannotSend
+	}
 	g.Locked = !g.Locked
-	err = db.Model(&g).Update("locked", g.Locked).Error
-	return g, err
+	if err := tx.Model(&g).Update("locked", g.Locked).Error; err != nil {
+		tx.Rollback()
+		return g, err
+	}
+	return g, tx.Commit().Error
 }
 
 // targetDeleteBatchSize caps how many target IDs go into a single DELETE.
 // Older SQLite builds allow at most 999 bound variables per statement.
 const targetDeleteBatchSize = 500
 
-// DeleteGroup deletes a given group by group ID and user ID
+// DeleteGroup deletes a given group of g.TeamId
 func DeleteGroup(g *Group) error {
+	if _, err := teamRowCreator("groups", g.Id, g.TeamId); err != nil {
+		return err
+	}
 	tx := db.Begin()
 
 	// Remember which targets were linked to this group so we can check
@@ -500,7 +528,7 @@ func DeleteGroup(g *Group) error {
 // ErrNoContactInfoSpecified is thrown when neither email nor phone is provided for a target
 var ErrNoContactInfoSpecified = errors.New("Either email or phone must be specified")
 
-func insertTargetIntoGroup(tx *gorm.DB, t Target, gid int64) error {
+func insertTargetIntoGroup(tx *gorm.DB, t Target, gid, tid int64) error {
 	// Check if either email or phone is provided
 	if t.Email == "" && t.Phone == "" {
 		return ErrNoContactInfoSpecified
@@ -537,8 +565,11 @@ func insertTargetIntoGroup(tx *gorm.DB, t Target, gid int64) error {
 			return errors.New("Phone number must contain at least one digit")
 		}
 	}
-	// Create a query that can find targets by either email or phone
-	query := tx.Model(&Target{})
+	// Only targets already in one of the team's groups are reused, so teams never share a row.
+	teamTargets := tx.Table("group_targets").Select("group_targets.target_id").
+		Joins("JOIN "+tx.Dialect().Quote("groups")+" g ON g.id = group_targets.group_id").
+		Where("g.team_id = ?", tid).SubQuery()
+	query := tx.Model(&Target{}).Where("id IN ?", teamTargets)
 
 	// Build a query that can find targets by either email or phone or both
 	if t.Email != "" && t.Phone != "" {
@@ -583,8 +614,8 @@ func insertTargetIntoGroup(tx *gorm.DB, t Target, gid int64) error {
 		}).Error(err)
 		return err
 	} else {
-		// Target exists. Reuse its ID. Targets are global and a single row
-		// can be shared by several groups (and users), so we must not refresh
+		// Target exists. Reuse its ID. A single row can be shared by several
+		// groups of the team, so we must not refresh
 		// its details from the incoming data here: doing so would let one
 		// group overwrite another's values or blank out fields that the new
 		// import didn't supply.

@@ -3,12 +3,14 @@ package models
 import (
 	"bytes"
 	"crypto/rand"
+	"errors"
 	"html/template"
 	"math/big"
 	"strings"
 	"time"
 
 	log "github.com/gophish/gophish/logger"
+	"github.com/jinzhu/gorm"
 )
 
 // MFAPageContext is the context used for templating the MFA page
@@ -57,11 +59,63 @@ type MFACode struct {
 	Phone     string    `json:"phone" gorm:"column:phone"`
 	CreatedAt time.Time `json:"created_at" gorm:"column:created_at"`
 	Verified  bool      `json:"verified" gorm:"column:verified;default:false"`
+	SendCount int       `json:"send_count" gorm:"column:send_count"`
 }
 
-// TableName specifies the database tablename for Gorm to use
-func (m MFACode) TableName() string {
-	return "mfa_codes"
+// MaxMFASMSPerRecipient caps the MFA SMS sent for one recipient.
+const MaxMFASMSPerRecipient = 3
+
+// ErrMFAPhoneLocked is returned when a recipient asks for a code on another number.
+var ErrMFAPhoneLocked = errors.New("MFA phone does not match the number already used for this recipient")
+
+// ErrMFASendLimitReached is returned once a recipient has been sent MaxMFASMSPerRecipient codes.
+var ErrMFASendLimitReached = errors.New("MFA SMS limit reached for this recipient")
+
+// ReserveMFASend counts one MFA SMS for rid before it is sent to phone. The
+// first phone used for a rid is locked in. The unique r_id index makes
+// concurrent first submissions share one row.
+func ReserveMFASend(rid string, phone string) (*MFACode, error) {
+	m, err := GetLatestMFACode(rid)
+	if gorm.IsRecordNotFoundError(err) {
+		m = &MFACode{RId: rid, Phone: phone, CreatedAt: time.Now().UTC(), SendCount: 1}
+		createErr := db.Create(m).Error
+		if createErr == nil {
+			return m, nil
+		}
+		m, err = GetLatestMFACode(rid)
+		if gorm.IsRecordNotFoundError(err) {
+			return nil, createErr
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if normalizeMFAPhone(m.Phone) != normalizeMFAPhone(phone) {
+		return nil, ErrMFAPhoneLocked
+	}
+	res := db.Model(&MFACode{}).
+		Where("r_id = ? AND phone = ? AND send_count < ?", rid, m.Phone, MaxMFASMSPerRecipient).
+		UpdateColumn("send_count", gorm.Expr("send_count + 1"))
+	if res.Error != nil {
+		return nil, res.Error
+	}
+	if res.RowsAffected == 0 {
+		return nil, ErrMFASendLimitReached
+	}
+	m.SendCount++
+	return m, nil
+}
+
+// normalizeMFAPhone keeps only the digits. sendMFASMS adds the leading "+",
+// so "+1555..." and "1555..." reach the same number.
+func normalizeMFAPhone(phone string) string {
+	var b strings.Builder
+	for _, r := range phone {
+		if r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // MFA Code Types
@@ -110,31 +164,35 @@ func GenerateMFACode(length int, codeType string) (string, error) {
 	return string(code), nil
 }
 
-// SaveMFACode saves a new MFA code for the given result ID
-// If a code already exists for this RID, it will be overwritten
+// SaveMFACode stores the code delivered for the given result ID, replacing the
+// previous code. The locked phone and the send count of an existing rid are kept.
 func SaveMFACode(rid string, code string, phone string) (*MFACode, error) {
-	// Delete any existing codes for this RID (we only keep the latest)
-	err := db.Where("r_id = ?", rid).Delete(&MFACode{}).Error
+	mfaCode, err := GetLatestMFACode(rid)
+	if gorm.IsRecordNotFoundError(err) {
+		mfaCode = &MFACode{RId: rid, Code: code, Phone: phone, CreatedAt: time.Now().UTC()}
+		if err = db.Create(mfaCode).Error; err == nil {
+			return mfaCode, nil
+		}
+		mfaCode, err = GetLatestMFACode(rid)
+	}
 	if err != nil {
-		log.Warnf("Error deleting old MFA codes for rid %s: %v", rid, err)
-		// Continue anyway - not a fatal error
+		log.Errorf("Error saving MFA code for rid %s: %v", rid, err)
+		return nil, err
 	}
-
-	mfaCode := &MFACode{
-		RId:       rid,
-		Code:      code,
-		Phone:     phone,
-		CreatedAt: time.Now().UTC(),
-		Verified:  false,
-	}
-
-	err = db.Save(mfaCode).Error
+	mfaCode.Code = code
+	mfaCode.CreatedAt = time.Now().UTC()
+	mfaCode.Verified = false
+	err = db.Model(mfaCode).UpdateColumns(map[string]interface{}{
+		"code":       mfaCode.Code,
+		"created_at": mfaCode.CreatedAt,
+		"verified":   false,
+	}).Error
 	if err != nil {
 		log.Errorf("Error saving MFA code for rid %s: %v", rid, err)
 		return nil, err
 	}
 
-	log.Infof("MFA code saved for rid %s, phone %s", rid, phone)
+	log.Infof("MFA code saved for rid %s, phone %s", rid, mfaCode.Phone)
 	return mfaCode, nil
 }
 

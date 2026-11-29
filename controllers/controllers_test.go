@@ -103,6 +103,15 @@ func tearDown(_ *testing.T, ctx *testContext) {
 	os.Chdir(ctx.origPath)
 }
 
+// defaultScope acts in the Default team as the admin user.
+func defaultScope() models.Scope {
+	team, err := models.GetDefaultTeam()
+	if err != nil {
+		panic(err)
+	}
+	return models.Scope{TeamId: team.Id, UserId: 1}
+}
+
 func createTestData(_ *testing.T) {
 	// Add a group
 	group := models.Group{Name: "Test Group"}
@@ -111,6 +120,7 @@ func createTestData(_ *testing.T) {
 		{BaseRecipient: models.BaseRecipient{Email: "test2@example.com", FirstName: "Second", LastName: "Example"}},
 	}
 	group.UserId = 1
+	group.TeamId = defaultScope().TeamId
 	models.PostGroup(&group)
 
 	// Add a template
@@ -119,17 +129,20 @@ func createTestData(_ *testing.T) {
 	template.Text = "Text text"
 	template.HTML = "<html>Test</html>"
 	template.UserId = 1
+	template.TeamId = defaultScope().TeamId
 	models.PostTemplate(&template)
 
 	// Add a landing page
 	p := models.Page{Name: "Test Page"}
 	p.HTML = "<html>Test</html>"
 	p.UserId = 1
+	p.TeamId = defaultScope().TeamId
 	models.PostPage(&p)
 
 	// Add a sending profile
 	smtp := models.SMTP{Name: "Test Page"}
 	smtp.UserId = 1
+	smtp.TeamId = defaultScope().TeamId
 	smtp.Host = "example.com"
 	smtp.FromAddress = "test@test.com"
 	models.PostSMTP(&smtp)
@@ -138,10 +151,11 @@ func createTestData(_ *testing.T) {
 	// Set the status such that no emails are attempted
 	c := models.Campaign{Name: "Test campaign"}
 	c.UserId = 1
+	c.TeamId = defaultScope().TeamId
 	c.Template = template
 	c.Page = p
 	c.SMTP = smtp
 	c.Groups = []models.Group{group}
-	models.PostCampaign(&c, c.UserId)
+	models.PostCampaign(&c, defaultScope())
 	c.UpdateStatus(models.CampaignEmailsSent)
 }

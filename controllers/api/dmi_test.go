@@ -115,11 +115,12 @@ func TestDMICertificateDownloadNotFound(t *testing.T) {
 	}
 }
 
-func TestDMIRoutesRequireOwnership(t *testing.T) {
+func TestDMIRoutesRequireTeam(t *testing.T) {
 	tc := setupTest(t)
 	resetEncryptionForTest(t)
 	s := createDMIProfile(t, tc, "ms cert", dmi.AuthCertificate)
 	other := createUnpriviledgedUser(t, models.RoleUser)
+	moveToNewTeam(t, other, "B")
 	for _, rt := range []struct{ method, suffix string }{
 		{http.MethodGet, "certificate"},
 		{http.MethodPost, "certificate"},
@@ -186,7 +187,7 @@ func TestDMITestEndpoint(t *testing.T) {
 		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
 	}
 	m := decodeMap(t, w)
-	want := models.TestDMIConnection(s.Id, 1, "user@blocked.test")
+	want := models.TestDMIConnection(s.Id, defaultScope(), "user@blocked.test")
 	if want == nil {
 		t.Fatalf("expected the model to reject the mailbox")
 	}

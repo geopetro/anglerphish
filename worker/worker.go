@@ -73,7 +73,7 @@ func (w *DefaultWorker) processCampaigns(t time.Time) error {
 		// generate the message (ref #1726)
 		c, ok := campaignCache[m.CampaignId]
 		if !ok {
-			c, err = models.GetCampaignMailContext(m.CampaignId, m.UserId)
+			c, err = models.GetCampaignMailContext(m.CampaignId, models.Scope{TeamId: m.TeamId, UserId: m.UserId})
 			if err != nil {
 				return err
 			}
@@ -149,7 +149,7 @@ func (w *DefaultWorker) processSMSCampaigns(t time.Time) error {
 		// generate the message
 		c, ok := campaignCache[s.CampaignId]
 		if !ok {
-			c, err = models.GetCampaignSMSContext(s.CampaignId, s.UserId)
+			c, err = models.GetCampaignSMSContext(s.CampaignId, models.Scope{TeamId: s.TeamId, UserId: s.UserId})
 			if err != nil {
 				return err
 			}
@@ -201,7 +201,7 @@ func (w *DefaultWorker) launchEmailCampaign(c models.Campaign) {
 	// that implements an interface as a slice of that interface.
 	mailEntries := []mailer.Mail{}
 	currentTime := time.Now().UTC()
-	campaignMailCtx, err := models.GetCampaignMailContext(c.Id, c.UserId)
+	campaignMailCtx, err := models.GetCampaignMailContext(c.Id, models.Scope{TeamId: c.TeamId, UserId: c.UserId})
 	if err != nil {
 		log.Error(err)
 		return
@@ -235,7 +235,7 @@ func (w *DefaultWorker) launchSMSCampaign(c models.Campaign) {
 	// that implements an interface as a slice of that interface.
 	smsEntries := []mailer.SMSMail{}
 	currentTime := time.Now().UTC()
-	campaignSMSCtx, err := models.GetCampaignSMSContext(c.Id, c.UserId)
+	campaignSMSCtx, err := models.GetCampaignSMSContext(c.Id, models.Scope{TeamId: c.TeamId, UserId: c.UserId})
 	if err != nil {
 		log.Error(err)
 		return

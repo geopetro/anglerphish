@@ -1,15 +1,18 @@
 package models
 
 import (
+	"errors"
 	"time"
 
 	log "github.com/gophish/gophish/logger"
+	"github.com/jinzhu/gorm"
 )
 
 // DraftCampaignSet is a struct representing a draft set of campaigns
 type DraftCampaignSet struct {
 	Id                int64           `json:"id"`
 	UserId            int64           `json:"-"`
+	TeamId            int64           `json:"-" gorm:"column:team_id"`
 	Name              string          `json:"name" sql:"not null"`
 	CreatedDate       time.Time       `json:"created_date"`
 	ModifiedDate      time.Time       `json:"modified_date"`
@@ -53,10 +56,78 @@ func (dcs *DraftCampaignSet) Validate() error {
 	return nil
 }
 
-// GetDraftCampaignSets returns the draft campaign sets owned by the given user.
-func GetDraftCampaignSets(uid int64) ([]DraftCampaignSet, error) {
+// ErrDraftCampaignSetNotFound is returned when a draft campaign set does not exist or belongs to another team.
+var ErrDraftCampaignSetNotFound = errors.New("Draft campaign set not found")
+
+// ownsDraftCampaignSet returns the creator of a draft set of the scope's team.
+func ownsDraftCampaignSet(id int64, sc Scope) (int64, error) {
+	creator, err := teamRowCreator("draft_campaign_sets", id, sc.TeamId)
+	if err == gorm.ErrRecordNotFound {
+		return 0, ErrDraftCampaignSetNotFound
+	}
+	return creator, err
+}
+
+// deleteDraftCampaignGroups removes the group links of every draft campaign in a set.
+func deleteDraftCampaignGroups(tx *gorm.DB, setID int64) error {
+	return tx.Exec("DELETE FROM draft_campaign_groups WHERE draft_campaign_id IN (SELECT id FROM draft_campaigns WHERE draft_campaign_set_id = ?)", setID).Error
+}
+
+// namedRef is a reference a script may give by name instead of id.
+type namedRef struct {
+	id       *int64
+	name     string
+	table    string
+	notFound error
+}
+
+// resolveNamedRefs fills the ids of references given only by name. Empty
+// references stay empty, since a draft may be incomplete.
+func resolveNamedRefs(sc Scope, refs ...namedRef) error {
+	for _, r := range refs {
+		if *r.id != 0 || r.name == "" {
+			continue
+		}
+		id, err := resolveRefID(db, r.table, 0, r.name, sc, r.notFound)
+		if err != nil {
+			return err
+		}
+		*r.id = id
+	}
+	return nil
+}
+
+func (dc *DraftCampaign) resolveNamedRefs(sc Scope) error {
+	return resolveNamedRefs(sc,
+		namedRef{&dc.Template.Id, dc.Template.Name, "templates", ErrTemplateNotFound},
+		namedRef{&dc.SMSTemplate.Id, dc.SMSTemplate.Name, "sms_templates", ErrSMSTemplateNotFound},
+		namedRef{&dc.Page.Id, dc.Page.Name, "pages", ErrPageNotFound},
+		namedRef{&dc.SMTP.Id, dc.SMTP.Name, "smtp", ErrSMTPNotFound},
+		namedRef{&dc.SMS.Id, dc.SMS.Name, "sms_profiles", ErrSMSNotFound},
+	)
+}
+
+func (dcs *DraftCampaignSet) resolveNamedRefs(sc Scope) error {
+	err := resolveNamedRefs(sc,
+		namedRef{&dcs.Page.Id, dcs.Page.Name, "pages", ErrPageNotFound},
+		namedRef{&dcs.SMTP.Id, dcs.SMTP.Name, "smtp", ErrSMTPNotFound},
+		namedRef{&dcs.SMS.Id, dcs.SMS.Name, "sms_profiles", ErrSMSNotFound},
+	)
+	if err != nil {
+		return err
+	}
+	for i := range dcs.DraftCampaigns {
+		if err := dcs.DraftCampaigns[i].resolveNamedRefs(sc); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// GetDraftCampaignSets returns the draft campaign sets of the scope's team.
+func GetDraftCampaignSets(sc Scope) ([]DraftCampaignSet, error) {
 	dcs := []DraftCampaignSet{}
-	err := db.Where("user_id = ?", uid).Find(&dcs).Error
+	err := db.Where("team_id = ?", sc.TeamId).Find(&dcs).Error
 	if err != nil {
 		log.Error(err)
 		return dcs, err
@@ -75,10 +146,10 @@ func GetDraftCampaignSets(uid int64) ([]DraftCampaignSet, error) {
 	return dcs, nil
 }
 
-// GetDraftCampaignSet returns the draft campaign set, if it exists, specified by the given id and user_id.
-func GetDraftCampaignSet(id int64, uid int64) (DraftCampaignSet, error) {
+// GetDraftCampaignSet returns the draft campaign set with the given id in the scope's team.
+func GetDraftCampaignSet(id int64, sc Scope) (DraftCampaignSet, error) {
 	dcs := DraftCampaignSet{}
-	err := db.Where("id = ?", id).Where("user_id = ?", uid).Find(&dcs).Error
+	err := db.Where("id = ?", id).Where("team_id = ?", sc.TeamId).Find(&dcs).Error
 	if err != nil {
 		log.Errorf("%s: draft campaign set not found", err)
 		return dcs, err
@@ -102,21 +173,26 @@ func GetDraftCampaignSet(id int64, uid int64) (DraftCampaignSet, error) {
 }
 
 // PostDraftCampaignSet inserts a draft campaign set and all associated draft campaigns into the database.
-func PostDraftCampaignSet(dcs *DraftCampaignSet, uid int64) error {
+func PostDraftCampaignSet(dcs *DraftCampaignSet, sc Scope) error {
+	dcs.Id = 0
 	// Validate the draft campaign set
 	err := dcs.Validate()
 	if err != nil {
 		return err
 	}
+	if err := dcs.resolveNamedRefs(sc); err != nil {
+		return err
+	}
 
 	// Fill in the details
-	dcs.UserId = uid
+	dcs.TeamId = sc.TeamId
+	dcs.UserId = sc.UserId
 	dcs.CreatedDate = time.Now().UTC()
 	dcs.ModifiedDate = dcs.CreatedDate
 
 	// Look up and validate page if provided, but only store the ID
 	if dcs.Page.Id != 0 {
-		p, err := GetPage(dcs.Page.Id, uid)
+		p, err := GetPage(dcs.Page.Id, sc)
 		if err != nil {
 			log.Errorf("Page ID %d not found or doesn't belong to user: %v", dcs.Page.Id, err)
 			return err
@@ -127,7 +203,7 @@ func PostDraftCampaignSet(dcs *DraftCampaignSet, uid int64) error {
 
 	// Look up and validate SMTP profile if provided, but only store the ID
 	if dcs.SMTP.Id != 0 {
-		s, err := GetSMTP(dcs.SMTP.Id, uid)
+		s, err := GetSMTP(dcs.SMTP.Id, sc)
 		if err != nil {
 			log.Errorf("SMTP profile ID %d not found or doesn't belong to user: %v", dcs.SMTP.Id, err)
 			return err
@@ -138,7 +214,7 @@ func PostDraftCampaignSet(dcs *DraftCampaignSet, uid int64) error {
 
 	// Look up and validate SMS profile if provided, but only store the ID
 	if dcs.SMS.Id != 0 {
-		s, err := GetSMS(dcs.SMS.Id, uid)
+		s, err := GetSMS(dcs.SMS.Id, sc)
 		if err != nil {
 			log.Errorf("SMS profile ID %d not found or doesn't belong to user: %v", dcs.SMS.Id, err)
 			return err
@@ -161,29 +237,13 @@ func PostDraftCampaignSet(dcs *DraftCampaignSet, uid int64) error {
 	tx = tx.Set("gorm:save_associations", false)
 	tx = tx.Set("gorm:association_save_reference", false)
 
-	// Enable debug logging to see the SQL queries
-	debugTx := tx.Debug()
-
 	// Insert the draft campaign set
 	// Use the Save method with the struct to ensure all fields are included
-	err = debugTx.Save(dcs).Error
+	err = tx.Save(dcs).Error
 	if err != nil {
 		tx.Rollback()
 		log.Error(err)
 		return err
-	}
-
-	// Get the ID from the result if it's not set
-	if dcs.Id == 0 {
-		var id int64
-		row := tx.Raw("SELECT last_insert_rowid()").Row()
-		err = row.Scan(&id)
-		if err != nil {
-			tx.Rollback()
-			log.Error(err)
-			return err
-		}
-		dcs.Id = id
 	}
 
 	log.Infof("Saved draft campaign set with ID: %d", dcs.Id)
@@ -195,7 +255,9 @@ func PostDraftCampaignSet(dcs *DraftCampaignSet, uid int64) error {
 
 		// Save the draft campaign first without groups
 		campaign := &dcs.DraftCampaigns[i]
-		campaign.UserId = uid
+		campaign.Id = 0
+		campaign.TeamId = dcs.TeamId
+		campaign.UserId = dcs.UserId
 		campaign.CreatedDate = time.Now().UTC()
 		campaign.ModifiedDate = campaign.CreatedDate
 
@@ -232,42 +294,21 @@ func PostDraftCampaignSet(dcs *DraftCampaignSet, uid int64) error {
 		campaignTx := tx.Set("gorm:save_associations", false)
 		campaignTx = campaignTx.Set("gorm:association_save_reference", false)
 
-		// Enable debug logging for campaign saving
-		debugCampaignTx := campaignTx.Debug()
-
 		// Save the campaign
-		err = debugCampaignTx.Save(campaign).Error
+		err = campaignTx.Save(campaign).Error
 		if err != nil {
 			tx.Rollback()
 			log.Error(err)
 			return err
 		}
 
-		// Get the campaign ID if it's not set
-		if campaign.Id == 0 {
-			var id int64
-			row := tx.Raw("SELECT last_insert_rowid()").Row()
-			err = row.Scan(&id)
-			if err != nil {
-				tx.Rollback()
-				log.Error(err)
-				return err
-			}
-			campaign.Id = id
-		}
-
 		log.Infof("Saved draft campaign with ID: %d", campaign.Id)
 
 		// Save the group associations directly
-		for _, g := range campaign.Groups {
-			log.Infof("Creating group association for draft campaign ID: %d, group ID: %d", campaign.Id, g.Id)
-			err = tx.Exec("INSERT INTO draft_campaign_groups (draft_campaign_id, group_id) VALUES (?, ?)",
-				campaign.Id, g.Id).Error
-			if err != nil {
-				tx.Rollback()
-				log.Error(err)
-				return err
-			}
+		if err := insertDraftCampaignGroups(tx, campaign.Id, campaign.Groups, sc); err != nil {
+			tx.Rollback()
+			log.Error(err)
+			return err
 		}
 	}
 
@@ -276,10 +317,19 @@ func PostDraftCampaignSet(dcs *DraftCampaignSet, uid int64) error {
 }
 
 // UpdateDraftCampaignSet updates a draft campaign set in the database
-func UpdateDraftCampaignSet(dcs *DraftCampaignSet, uid int64) error {
-	// Validate the draft campaign set
-	err := dcs.Validate()
+func UpdateDraftCampaignSet(dcs *DraftCampaignSet, sc Scope) error {
+	creator, err := ownsDraftCampaignSet(dcs.Id, sc)
 	if err != nil {
+		return err
+	}
+	dcs.TeamId = sc.TeamId
+	dcs.UserId = creator
+	// Validate the draft campaign set
+	err = dcs.Validate()
+	if err != nil {
+		return err
+	}
+	if err := dcs.resolveNamedRefs(sc); err != nil {
 		return err
 	}
 
@@ -288,7 +338,7 @@ func UpdateDraftCampaignSet(dcs *DraftCampaignSet, uid int64) error {
 
 	// Look up and validate page if provided, but only store the ID
 	if dcs.Page.Id != 0 {
-		p, err := GetPage(dcs.Page.Id, uid)
+		p, err := GetPage(dcs.Page.Id, sc)
 		if err != nil {
 			log.Errorf("Page ID %d not found or doesn't belong to user: %v", dcs.Page.Id, err)
 			return err
@@ -299,7 +349,7 @@ func UpdateDraftCampaignSet(dcs *DraftCampaignSet, uid int64) error {
 
 	// Look up and validate SMTP profile if provided, but only store the ID
 	if dcs.SMTP.Id != 0 {
-		s, err := GetSMTP(dcs.SMTP.Id, uid)
+		s, err := GetSMTP(dcs.SMTP.Id, sc)
 		if err != nil {
 			log.Errorf("SMTP profile ID %d not found or doesn't belong to user: %v", dcs.SMTP.Id, err)
 			return err
@@ -310,7 +360,7 @@ func UpdateDraftCampaignSet(dcs *DraftCampaignSet, uid int64) error {
 
 	// Look up and validate SMS profile if provided, but only store the ID
 	if dcs.SMS.Id != 0 {
-		s, err := GetSMS(dcs.SMS.Id, uid)
+		s, err := GetSMS(dcs.SMS.Id, sc)
 		if err != nil {
 			log.Errorf("SMS profile ID %d not found or doesn't belong to user: %v", dcs.SMS.Id, err)
 			return err
@@ -330,6 +380,11 @@ func UpdateDraftCampaignSet(dcs *DraftCampaignSet, uid int64) error {
 	tx := db.Begin()
 
 	// First, delete all existing draft campaigns for this set
+	if err = deleteDraftCampaignGroups(tx, dcs.Id); err != nil {
+		tx.Rollback()
+		log.Error(err)
+		return err
+	}
 	err = tx.Where("draft_campaign_set_id = ?", dcs.Id).Delete(&DraftCampaign{}).Error
 	if err != nil {
 		tx.Rollback()
@@ -341,12 +396,9 @@ func UpdateDraftCampaignSet(dcs *DraftCampaignSet, uid int64) error {
 	tx = tx.Set("gorm:save_associations", false)
 	tx = tx.Set("gorm:association_save_reference", false)
 
-	// Enable debug logging to see the SQL queries
-	debugTx := tx.Debug()
-
 	// Update the draft campaign set
 	// Explicitly list all fields to ensure all shared settings are included
-	err = debugTx.Model(&DraftCampaignSet{}).Where("id = ? AND user_id = ?", dcs.Id, uid).
+	err = tx.Model(&DraftCampaignSet{}).Where("id = ? AND team_id = ?", dcs.Id, sc.TeamId).
 		Updates(map[string]interface{}{
 			"name":                dcs.Name,
 			"modified_date":       dcs.ModifiedDate,
@@ -381,7 +433,9 @@ func UpdateDraftCampaignSet(dcs *DraftCampaignSet, uid int64) error {
 
 		// Save the draft campaign first without groups
 		campaign := &dcs.DraftCampaigns[i]
-		campaign.UserId = uid
+		campaign.Id = 0
+		campaign.TeamId = dcs.TeamId
+		campaign.UserId = dcs.UserId
 		campaign.CreatedDate = time.Now().UTC()
 		campaign.ModifiedDate = campaign.CreatedDate
 
@@ -418,42 +472,21 @@ func UpdateDraftCampaignSet(dcs *DraftCampaignSet, uid int64) error {
 		campaignTx := tx.Set("gorm:save_associations", false)
 		campaignTx = campaignTx.Set("gorm:association_save_reference", false)
 
-		// Enable debug logging for campaign saving
-		debugCampaignTx := campaignTx.Debug()
-
 		// Save the campaign
-		err = debugCampaignTx.Save(campaign).Error
+		err = campaignTx.Save(campaign).Error
 		if err != nil {
 			tx.Rollback()
 			log.Error(err)
 			return err
 		}
 
-		// Get the campaign ID if it's not set
-		if campaign.Id == 0 {
-			var id int64
-			row := tx.Raw("SELECT last_insert_rowid()").Row()
-			err = row.Scan(&id)
-			if err != nil {
-				tx.Rollback()
-				log.Error(err)
-				return err
-			}
-			campaign.Id = id
-		}
-
 		log.Infof("Updated draft campaign with ID: %d", campaign.Id)
 
 		// Save the group associations directly
-		for _, g := range campaign.Groups {
-			log.Infof("Creating group association for draft campaign ID: %d, group ID: %d", campaign.Id, g.Id)
-			err = tx.Exec("INSERT INTO draft_campaign_groups (draft_campaign_id, group_id) VALUES (?, ?)",
-				campaign.Id, g.Id).Error
-			if err != nil {
-				tx.Rollback()
-				log.Error(err)
-				return err
-			}
+		if err := insertDraftCampaignGroups(tx, campaign.Id, campaign.Groups, sc); err != nil {
+			tx.Rollback()
+			log.Error(err)
+			return err
 		}
 	}
 
@@ -462,10 +495,18 @@ func UpdateDraftCampaignSet(dcs *DraftCampaignSet, uid int64) error {
 }
 
 // DeleteDraftCampaignSet deletes the specified draft campaign set and all its draft campaigns
-func DeleteDraftCampaignSet(id int64, uid int64) error {
+func DeleteDraftCampaignSet(id int64, sc Scope) error {
+	if _, err := ownsDraftCampaignSet(id, sc); err != nil {
+		return err
+	}
 	// Start a transaction
 	tx := db.Begin()
 
+	if err := deleteDraftCampaignGroups(tx, id); err != nil {
+		tx.Rollback()
+		log.Error(err)
+		return err
+	}
 	// Delete all draft campaigns in this set
 	err := tx.Where("draft_campaign_set_id = ?", id).Delete(&DraftCampaign{}).Error
 	if err != nil {
@@ -475,7 +516,7 @@ func DeleteDraftCampaignSet(id int64, uid int64) error {
 	}
 
 	// Delete the draft campaign set
-	err = tx.Where("id = ? AND user_id = ?", id, uid).Delete(&DraftCampaignSet{}).Error
+	err = tx.Where("id = ? AND team_id = ?", id, sc.TeamId).Delete(&DraftCampaignSet{}).Error
 	if err != nil {
 		tx.Rollback()
 		log.Error(err)
@@ -487,16 +528,17 @@ func DeleteDraftCampaignSet(id int64, uid int64) error {
 }
 
 // LaunchDraftCampaignSet converts a draft campaign set to a real campaign set and launches it
-func LaunchDraftCampaignSet(id int64, uid int64) (CampaignSet, error) {
+func LaunchDraftCampaignSet(id int64, sc Scope) (CampaignSet, error) {
 	// Get the draft campaign set
-	dcs, err := GetDraftCampaignSet(id, uid)
+	dcs, err := GetDraftCampaignSet(id, sc)
 	if err != nil {
 		return CampaignSet{}, err
 	}
 
 	// Create a new campaign set from the draft
 	cs := CampaignSet{
-		UserId:     uid,
+		UserId:     sc.UserId,
+		TeamId:     sc.TeamId,
 		Name:       dcs.Name,
 		LaunchDate: dcs.LaunchDate,
 		SendByDate: dcs.SendByDate,
@@ -523,7 +565,7 @@ func LaunchDraftCampaignSet(id int64, uid int64) (CampaignSet, error) {
 
 	// Look up and validate page if provided
 	if dcs.PageId != 0 {
-		p, err := GetPage(dcs.PageId, uid)
+		p, err := GetPage(dcs.PageId, sc)
 		if err != nil {
 			log.Errorf("Page ID %d not found or doesn't belong to user: %v", dcs.PageId, err)
 			return cs, err
@@ -535,7 +577,7 @@ func LaunchDraftCampaignSet(id int64, uid int64) (CampaignSet, error) {
 
 	// Look up and validate SMTP profile if provided
 	if dcs.SMTPId != 0 {
-		s, err := GetSMTP(dcs.SMTPId, uid)
+		s, err := GetSMTP(dcs.SMTPId, sc)
 		if err != nil {
 			log.Errorf("SMTP profile ID %d not found or doesn't belong to user: %v", dcs.SMTPId, err)
 			return cs, err
@@ -547,7 +589,7 @@ func LaunchDraftCampaignSet(id int64, uid int64) (CampaignSet, error) {
 
 	// Look up and validate SMS profile if provided
 	if dcs.SMSId != 0 {
-		s, err := GetSMS(dcs.SMSId, uid)
+		s, err := GetSMS(dcs.SMSId, sc)
 		if err != nil {
 			log.Errorf("SMS profile ID %d not found or doesn't belong to user: %v", dcs.SMSId, err)
 			return cs, err
@@ -562,7 +604,8 @@ func LaunchDraftCampaignSet(id int64, uid int64) (CampaignSet, error) {
 	for i, dc := range dcs.DraftCampaigns {
 		// Create the basic campaign structure
 		campaign := Campaign{
-			UserId:             uid,
+			UserId:             dcs.UserId,
+			TeamId:             sc.TeamId,
 			Name:               dc.Name,
 			LaunchDate:         dc.LaunchDate,
 			URL:                dc.URL,
@@ -642,7 +685,7 @@ func LaunchDraftCampaignSet(id int64, uid int64) (CampaignSet, error) {
 			log.Infof("Applied shared page ID %d to campaign %s", cs.PageId, campaign.Name)
 		} else if dc.PageId != 0 {
 			// Look up and validate individual page if provided and not using shared page
-			p, err := GetPage(dc.PageId, uid)
+			p, err := GetPage(dc.PageId, sc)
 			if err != nil {
 				log.Errorf("Page ID %d not found or doesn't belong to user: %v", dc.PageId, err)
 				return cs, err
@@ -661,7 +704,7 @@ func LaunchDraftCampaignSet(id int64, uid int64) (CampaignSet, error) {
 			log.Infof("Applied shared SMTP profile ID %d to campaign %s", cs.SMTPId, campaign.Name)
 		} else if dc.SMTPId != 0 && (campaign.Type == "" || campaign.Type == "email") {
 			// Look up and validate individual SMTP profile if provided and not using shared profile
-			s, err := GetSMTP(dc.SMTPId, uid)
+			s, err := GetSMTP(dc.SMTPId, sc)
 			if err != nil {
 				log.Errorf("SMTP profile ID %d not found or doesn't belong to user: %v", dc.SMTPId, err)
 				return cs, err
@@ -680,7 +723,7 @@ func LaunchDraftCampaignSet(id int64, uid int64) (CampaignSet, error) {
 			log.Infof("Applied shared SMS profile ID %d to campaign %s", cs.SMSId, campaign.Name)
 		} else if dc.SMSId != 0 && campaign.Type == "sms" {
 			// Look up and validate individual SMS profile if provided and not using shared profile
-			s, err := GetSMS(dc.SMSId, uid)
+			s, err := GetSMS(dc.SMSId, sc)
 			if err != nil {
 				log.Errorf("SMS profile ID %d not found or doesn't belong to user: %v", dc.SMSId, err)
 				return cs, err
@@ -693,7 +736,7 @@ func LaunchDraftCampaignSet(id int64, uid int64) (CampaignSet, error) {
 		// Look up and validate template if provided for email campaigns
 		if campaign.Type == "email" || campaign.Type == "" {
 			if dc.TemplateId != 0 {
-				t, err := GetTemplate(dc.TemplateId, uid)
+				t, err := GetTemplate(dc.TemplateId, sc)
 				if err != nil {
 					log.Errorf("Template ID %d not found or doesn't belong to user: %v", dc.TemplateId, err)
 					return cs, err
@@ -707,7 +750,7 @@ func LaunchDraftCampaignSet(id int64, uid int64) (CampaignSet, error) {
 		// Look up and validate SMS template if provided for SMS campaigns
 		if campaign.Type == "sms" {
 			if dc.SMSTemplateId != 0 {
-				st, err := GetSMSTemplate(dc.SMSTemplateId, uid)
+				st, err := GetSMSTemplate(dc.SMSTemplateId, sc)
 				if err != nil {
 					log.Errorf("SMS template ID %d not found or doesn't belong to user: %v", dc.SMSTemplateId, err)
 					return cs, err
@@ -772,14 +815,14 @@ func LaunchDraftCampaignSet(id int64, uid int64) (CampaignSet, error) {
 	}
 
 	// Post the campaign set (this will create all campaigns and results)
-	err = PostCampaignSet(&cs, uid)
+	err = PostCampaignSet(&cs, sc)
 	if err != nil {
 		log.Errorf("Error posting campaign set: %v", err)
 		return cs, err
 	}
 
 	// Delete the draft campaign set
-	err = DeleteDraftCampaignSet(id, uid)
+	err = DeleteDraftCampaignSet(id, sc)
 	if err != nil {
 		log.Error(err)
 		// Don't return this error, as the campaign set was successfully created

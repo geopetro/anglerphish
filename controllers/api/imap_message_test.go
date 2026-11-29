@@ -13,11 +13,14 @@ import (
 
 // A user must never be able to read another user's report. Scoping the lookup
 // by user id means an unauthorized id is indistinguishable from a missing one.
-func TestGetMessageRejectsOtherUsersReport(t *testing.T) {
+func TestGetMessageRejectsOtherTeamsReport(t *testing.T) {
 	ctx := setupTest(t)
 
-	// Seed a report owned by a user other than the authenticated admin (id 1).
-	err := models.RecordNonCampaignReport(9999, 1, "jane@corp.com", "Not yours", 1, 1, "<x@y>")
+	other := models.Team{Name: "Other"}
+	if err := models.PostTeam(&other); err != nil {
+		t.Fatal(err)
+	}
+	err := models.RecordNonCampaignReport(models.Scope{TeamId: other.Id, UserId: 9999}, 1, "jane@corp.com", "Not yours", 1, 1, "<x@y>")
 	if err != nil {
 		t.Fatalf("failed seeding report: %v", err)
 	}
@@ -28,7 +31,7 @@ func TestGetMessageRejectsOtherUsersReport(t *testing.T) {
 	ctx.apiServer.ServeHTTP(response, req)
 
 	if response.Code != http.StatusNotFound {
-		t.Fatalf("expected 404 for another user's report, got %d", response.Code)
+		t.Fatalf("expected 404 for another team's report, got %d", response.Code)
 	}
 }
 
@@ -50,11 +53,11 @@ func TestGetMessageReturns404ForUnknownReport(t *testing.T) {
 func TestGetMessageReturns410ForLegacyReport(t *testing.T) {
 	ctx := setupTest(t)
 
-	err := models.RecordNonCampaignReport(1, 1, "jane@corp.com", "Legacy", 0, 0, "")
+	err := models.RecordNonCampaignReport(ctx.scope, 1, "jane@corp.com", "Legacy", 0, 0, "")
 	if err != nil {
 		t.Fatalf("failed seeding report: %v", err)
 	}
-	reports, err := models.GetRecentNonCampaignReports(1, 1, 0)
+	reports, err := models.GetRecentNonCampaignReports(ctx.scope, 1, 0)
 	if err != nil || len(reports) == 0 {
 		t.Fatalf("failed reading back seeded report: %v", err)
 	}
@@ -76,13 +79,13 @@ func TestGetMessageReturns503WhenPasswordIsCiphertext(t *testing.T) {
 	ctx := setupTest(t)
 
 	im := models.IMAP{Name: "locked", Host: "127.0.0.1", Port: 993, Username: "u", Password: crypto.EncryptedPrefix + "x"}
-	if err := models.PostIMAP(&im, 1); err != nil {
+	if err := models.PostIMAP(&im, ctx.scope); err != nil {
 		t.Fatalf("failed seeding imap: %v", err)
 	}
-	if err := models.RecordNonCampaignReport(1, im.Id, "jane@corp.com", "Locked", 5, 1, "<x@y>"); err != nil {
+	if err := models.RecordNonCampaignReport(ctx.scope, im.Id, "jane@corp.com", "Locked", 5, 1, "<x@y>"); err != nil {
 		t.Fatalf("failed seeding report: %v", err)
 	}
-	reports, err := models.GetRecentNonCampaignReports(1, 1, 0)
+	reports, err := models.GetRecentNonCampaignReports(ctx.scope, 1, 0)
 	if err != nil || len(reports) == 0 {
 		t.Fatalf("failed reading back seeded report: %v", err)
 	}

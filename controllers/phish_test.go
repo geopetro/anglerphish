@@ -14,7 +14,7 @@ import (
 )
 
 func getFirstCampaign(t *testing.T) models.Campaign {
-	campaigns, err := models.GetCampaigns(1)
+	campaigns, err := models.GetCampaigns(defaultScope())
 	if err != nil {
 		t.Fatalf("error getting first campaign from database: %v", err)
 	}
@@ -30,6 +30,7 @@ func getFirstEmailRequest(t *testing.T) models.EmailRequest {
 		Page:          campaign.Page,
 		URL:           "http://localhost.localdomain",
 		UserId:        1,
+		TeamId:        defaultScope().TeamId,
 		BaseRecipient: campaign.Results[0].BaseRecipient,
 		SMTP:          campaign.SMTP,
 		FromAddress:   campaign.SMTP.FromAddress,
@@ -418,7 +419,7 @@ func TestCompletedCampaignClick(t *testing.T) {
 		t.Fatalf("unexpected result status received. expected %s got %s", models.EventOpened, result.Status)
 	}
 
-	models.CompleteCampaign(campaign.Id, 1)
+	models.CompleteCampaign(campaign.Id, defaultScope())
 	openEmail404(t, ctx, result.RId)
 	clickLink404(t, ctx, result.RId)
 
@@ -482,23 +483,25 @@ func TestRedirectTemplating(t *testing.T) {
 		Name:        "Redirect Page",
 		HTML:        "<html>Test</html>",
 		UserId:      1,
+		TeamId:      defaultScope().TeamId,
 		RedirectURL: "http://example.com/{{.RId}}",
 	}
 	err := models.PostPage(&p)
 	if err != nil {
 		t.Fatalf("error posting new page: %v", err)
 	}
-	smtp, _ := models.GetSMTP(1, 1)
-	template, _ := models.GetTemplate(1, 1)
-	group, _ := models.GetGroup(1, 1)
+	smtp, _ := models.GetSMTP(1, defaultScope())
+	template, _ := models.GetTemplate(1, defaultScope())
+	group, _ := models.GetGroup(1, defaultScope())
 
 	campaign := models.Campaign{Name: "Redirect campaign"}
 	campaign.UserId = 1
+	campaign.TeamId = defaultScope().TeamId
 	campaign.Template = template
 	campaign.Page = p
 	campaign.SMTP = smtp
 	campaign.Groups = []models.Group{group}
-	err = models.PostCampaign(&campaign, campaign.UserId)
+	err = models.PostCampaign(&campaign, defaultScope())
 	if err != nil {
 		t.Fatalf("error creating campaign: %v", err)
 	}
@@ -534,6 +537,7 @@ func createBasicAuthCampaign(t *testing.T, capturePasswords bool) models.Campaig
 		Name:               "Basic Auth Page",
 		HTML:               "<html>Corporate Portal</html>",
 		UserId:             1,
+		TeamId:             defaultScope().TeamId,
 		RedirectURL:        "http://example.com/{{.RId}}",
 		CaptureCredentials: true,
 		CapturePasswords:   capturePasswords,
@@ -541,17 +545,18 @@ func createBasicAuthCampaign(t *testing.T, capturePasswords bool) models.Campaig
 	if err := models.PostPage(&p); err != nil {
 		t.Fatalf("error posting new page: %v", err)
 	}
-	smtp, _ := models.GetSMTP(1, 1)
-	template, _ := models.GetTemplate(1, 1)
-	group, _ := models.GetGroup(1, 1)
+	smtp, _ := models.GetSMTP(1, defaultScope())
+	template, _ := models.GetTemplate(1, defaultScope())
+	group, _ := models.GetGroup(1, defaultScope())
 
 	campaign := models.Campaign{Name: "Basic Auth campaign", HTTPAuth: true}
 	campaign.UserId = 1
+	campaign.TeamId = defaultScope().TeamId
 	campaign.Template = template
 	campaign.Page = p
 	campaign.SMTP = smtp
 	campaign.Groups = []models.Group{group}
-	if err := models.PostCampaign(&campaign, campaign.UserId); err != nil {
+	if err := models.PostCampaign(&campaign, defaultScope()); err != nil {
 		t.Fatalf("error creating campaign: %v", err)
 	}
 	return campaign
@@ -581,7 +586,7 @@ func basicAuthRequest(t *testing.T, ctx *testContext, rid string, withAuth bool,
 }
 
 func getCampaignEvents(t *testing.T, id int64) []models.Event {
-	c, err := models.GetCampaign(id, 1)
+	c, err := models.GetCampaign(id, defaultScope())
 	if err != nil {
 		t.Fatalf("error getting campaign: %v", err)
 	}
@@ -702,5 +707,267 @@ func TestBasicAuthPasswordNotCaptured(t *testing.T) {
 	}
 	if _, ok := details.Payload["Password"]; ok {
 		t.Fatalf("password recorded although CapturePasswords is disabled: %v", details.Payload)
+	}
+}
+
+type sentMFASMS struct {
+	phone   string
+	message string
+}
+
+// stubMFASMS records MFA SMS sends instead of calling a provider.
+func stubMFASMS(t *testing.T) *[]sentMFASMS {
+	sent := []sentMFASMS{}
+	orig := sendMFASMSFunc
+	sendMFASMSFunc = func(_ models.SMS, phone string, message string, _ string) error {
+		sent = append(sent, sentMFASMS{phone: phone, message: message})
+		return nil
+	}
+	t.Cleanup(func() { sendMFASMSFunc = orig })
+	return &sent
+}
+
+const mfaPageWithPhone = `<html><body><form><input name="username"/><input name="Phone"/></form></body></html>`
+const mfaPageWithoutPhone = `<html><body><form><input name="username"/></form></body></html>`
+
+func createMFACampaign(t *testing.T, html string, targetPhone string) models.Campaign {
+	sms := models.SMS{
+		Name:           "MFA SMS",
+		Provider:       "twilio",
+		From:           "+15555555555",
+		ProviderConfig: `{"account_sid": "sid", "auth_token": "token"}`,
+		UserId:         1,
+		TeamId:         defaultScope().TeamId,
+	}
+	if err := models.PostSMS(&sms); err != nil {
+		t.Fatalf("error posting sms profile: %v", err)
+	}
+	p := models.Page{
+		Name:               "MFA Page",
+		HTML:               html,
+		UserId:             1,
+		TeamId:             defaultScope().TeamId,
+		CaptureCredentials: true,
+		EnableMFA:          true,
+		MFASMSProfileId:    sms.Id,
+		MFAInjectPage:      true,
+	}
+	if err := models.PostPage(&p); err != nil {
+		t.Fatalf("error posting mfa page: %v", err)
+	}
+	group := models.Group{Name: "MFA Group", UserId: 1, TeamId: defaultScope().TeamId}
+	group.Targets = []models.Target{
+		{BaseRecipient: models.BaseRecipient{Email: "mfa@example.com", FirstName: "Mfa", Phone: targetPhone}},
+	}
+	if err := models.PostGroup(&group); err != nil {
+		t.Fatalf("error posting group: %v", err)
+	}
+	smtp, _ := models.GetSMTP(1, defaultScope())
+	template, _ := models.GetTemplate(1, defaultScope())
+	campaign := models.Campaign{Name: "MFA campaign"}
+	campaign.UserId = 1
+	campaign.TeamId = defaultScope().TeamId
+	campaign.Template = template
+	campaign.Page = p
+	campaign.SMTP = smtp
+	campaign.Groups = []models.Group{group}
+	if err := models.PostCampaign(&campaign, defaultScope()); err != nil {
+		t.Fatalf("error creating campaign: %v", err)
+	}
+	return campaign
+}
+
+func submitLandingPage(t *testing.T, ctx *testContext, rid string, form url.Values) string {
+	resp, err := http.PostForm(fmt.Sprintf("%s/?%s=%s", ctx.phishServer.URL, models.RecipientParameter, rid), form)
+	if err != nil {
+		t.Fatalf("error posting landing page: %v", err)
+	}
+	defer resp.Body.Close()
+	body, _ := ioutil.ReadAll(resp.Body)
+	return string(body)
+}
+
+// mfaSentPhones returns the number recorded on each "MFA Code Sent" event.
+func mfaSentPhones(t *testing.T, campaignId int64) []string {
+	phones := []string{}
+	for _, e := range getCampaignEvents(t, campaignId) {
+		if e.Message != models.EventMFACodeSent {
+			continue
+		}
+		var details models.EventDetails
+		if err := json.Unmarshal([]byte(e.Details), &details); err != nil {
+			t.Fatalf("error decoding event details: %v", err)
+		}
+		phones = append(phones, details.Payload.Get("mfa_phone"))
+	}
+	return phones
+}
+
+func TestMFAFormPhoneIgnoredWithoutPhoneInput(t *testing.T) {
+	ctx := setupTest(t)
+	defer tearDown(t, ctx)
+	sent := stubMFASMS(t)
+	campaign := createMFACampaign(t, mfaPageWithoutPhone, "")
+	rid := campaign.Results[0].RId
+
+	submitLandingPage(t, ctx, rid, url.Values{"username": {"jdoe"}, "phone": {"+15550001111"}})
+
+	if len(*sent) != 0 {
+		t.Fatalf("expected no MFA SMS for a page without a phone input, got %v", *sent)
+	}
+	if phones := mfaSentPhones(t, campaign.Id); len(phones) != 0 {
+		t.Fatalf("expected no MFA sent events, got %v", phones)
+	}
+}
+
+func TestMFAFormPhoneUsedWithPhoneInput(t *testing.T) {
+	ctx := setupTest(t)
+	defer tearDown(t, ctx)
+	sent := stubMFASMS(t)
+	campaign := createMFACampaign(t, mfaPageWithPhone, "")
+	rid := campaign.Results[0].RId
+
+	body := submitLandingPage(t, ctx, rid, url.Values{"username": {"jdoe"}, "Phone": {"+15550001111"}})
+
+	if len(*sent) != 1 || (*sent)[0].phone != "+15550001111" {
+		t.Fatalf("expected one MFA SMS to the form phone, got %v", *sent)
+	}
+	if !strings.Contains(body, "mfa_code") {
+		t.Fatalf("expected the MFA verification page, got %s", body)
+	}
+	phones := mfaSentPhones(t, campaign.Id)
+	if len(phones) != 1 || phones[0] != "+15550001111" {
+		t.Fatalf("expected one MFA sent event with the form phone, got %v", phones)
+	}
+}
+
+func TestMFAStoredPhoneWinsOverFormPhone(t *testing.T) {
+	ctx := setupTest(t)
+	defer tearDown(t, ctx)
+	sent := stubMFASMS(t)
+	campaign := createMFACampaign(t, mfaPageWithPhone, "+15559990000")
+	rid := campaign.Results[0].RId
+
+	submitLandingPage(t, ctx, rid, url.Values{"username": {"jdoe"}, "Phone": {"+15550001111"}})
+
+	if len(*sent) != 1 || (*sent)[0].phone != "+15559990000" {
+		t.Fatalf("expected one MFA SMS to the stored phone, got %v", *sent)
+	}
+	phones := mfaSentPhones(t, campaign.Id)
+	if len(phones) != 1 || phones[0] != "+15559990000" {
+		t.Fatalf("expected one MFA sent event with the stored phone, got %v", phones)
+	}
+}
+
+func TestMFAPhoneLockedPerRecipient(t *testing.T) {
+	ctx := setupTest(t)
+	defer tearDown(t, ctx)
+	sent := stubMFASMS(t)
+	campaign := createMFACampaign(t, mfaPageWithPhone, "")
+	rid := campaign.Results[0].RId
+
+	submitLandingPage(t, ctx, rid, url.Values{"Phone": {"+15550001111"}})
+	body := submitLandingPage(t, ctx, rid, url.Values{"Phone": {"+15550002222"}})
+	if len(*sent) != 1 {
+		t.Fatalf("expected the second number to be refused, got sends %v", *sent)
+	}
+	if strings.Contains(body, "mfa_code") {
+		t.Fatalf("expected MFA to be skipped for a different number, got %s", body)
+	}
+
+	submitLandingPage(t, ctx, rid, url.Values{"Phone": {"+15550001111"}})
+	if len(*sent) != 2 || (*sent)[1].phone != "+15550001111" {
+		t.Fatalf("expected a resend to the locked number, got %v", *sent)
+	}
+	phones := mfaSentPhones(t, campaign.Id)
+	if len(phones) != 2 || phones[0] != "+15550001111" || phones[1] != "+15550001111" {
+		t.Fatalf("expected two MFA sent events to the locked number, got %v", phones)
+	}
+}
+
+func TestMFASendCapPerRecipient(t *testing.T) {
+	ctx := setupTest(t)
+	defer tearDown(t, ctx)
+	sent := stubMFASMS(t)
+	campaign := createMFACampaign(t, mfaPageWithoutPhone, "+15559990000")
+	rid := campaign.Results[0].RId
+
+	for i := 0; i < models.MaxMFASMSPerRecipient; i++ {
+		submitLandingPage(t, ctx, rid, url.Values{"username": {"jdoe"}})
+	}
+	body := submitLandingPage(t, ctx, rid, url.Values{"username": {"jdoe"}})
+
+	if len(*sent) != models.MaxMFASMSPerRecipient {
+		t.Fatalf("expected %d MFA SMS, got %d", models.MaxMFASMSPerRecipient, len(*sent))
+	}
+	if !strings.Contains(body, "mfa_code") {
+		t.Fatalf("expected the verification page after the cap, got %s", body)
+	}
+	if phones := mfaSentPhones(t, campaign.Id); len(phones) != models.MaxMFASMSPerRecipient {
+		t.Fatalf("expected %d MFA sent events, got %v", models.MaxMFASMSPerRecipient, phones)
+	}
+
+	code, err := models.GetLatestMFACode(rid)
+	if err != nil {
+		t.Fatalf("error getting mfa code: %v", err)
+	}
+	submitLandingPage(t, ctx, rid, url.Values{"mfa_code": {code.Code}})
+	verified, err := models.IsMFACodeVerified(rid)
+	if err != nil || !verified {
+		t.Fatalf("expected the last code to verify after the cap, got %v %v", verified, err)
+	}
+}
+
+func TestMFAQueryStringPhoneIgnored(t *testing.T) {
+	ctx := setupTest(t)
+	defer tearDown(t, ctx)
+	sent := stubMFASMS(t)
+	campaign := createMFACampaign(t, mfaPageWithPhone, "")
+	rid := campaign.Results[0].RId
+
+	resp, err := http.PostForm(fmt.Sprintf("%s/?Phone=%%2B15550001111&%s=%s", ctx.phishServer.URL, models.RecipientParameter, rid), url.Values{"username": {"jdoe"}})
+	if err != nil {
+		t.Fatalf("error posting landing page: %v", err)
+	}
+	resp.Body.Close()
+
+	if len(*sent) != 0 {
+		t.Fatalf("expected a query string phone to be ignored, got %v", *sent)
+	}
+}
+
+func TestMFAFailedSendKeepsPreviousCode(t *testing.T) {
+	ctx := setupTest(t)
+	defer tearDown(t, ctx)
+	sent := stubMFASMS(t)
+	campaign := createMFACampaign(t, mfaPageWithoutPhone, "+15559990000")
+	rid := campaign.Results[0].RId
+
+	submitLandingPage(t, ctx, rid, url.Values{"username": {"jdoe"}})
+	if len(*sent) != 1 {
+		t.Fatalf("expected one MFA SMS, got %v", *sent)
+	}
+	first, err := models.GetLatestMFACode(rid)
+	if err != nil {
+		t.Fatalf("error getting mfa code: %v", err)
+	}
+
+	sendMFASMSFunc = func(_ models.SMS, _ string, _ string, _ string) error {
+		return fmt.Errorf("provider down")
+	}
+	submitLandingPage(t, ctx, rid, url.Values{"username": {"jdoe"}})
+
+	latest, err := models.GetLatestMFACode(rid)
+	if err != nil {
+		t.Fatalf("error getting mfa code: %v", err)
+	}
+	if latest.Code != first.Code {
+		t.Fatalf("expected the delivered code %s to stay valid after a failed send, got %s", first.Code, latest.Code)
+	}
+	if latest.SendCount != 2 {
+		t.Fatalf("expected the failed send to count toward the cap, got %d", latest.SendCount)
+	}
+	if phones := mfaSentPhones(t, campaign.Id); len(phones) != 1 {
+		t.Fatalf("expected one MFA sent event, got %v", phones)
 	}
 }

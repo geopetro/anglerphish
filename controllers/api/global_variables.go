@@ -4,17 +4,16 @@ import (
 	"encoding/json"
 	"net/http"
 
-	ctx "github.com/gophish/gophish/context"
 	"github.com/gophish/gophish/models"
 )
 
 // GlobalVariables handles GET and PUT requests for per-user global template
 // variable overrides.
 func (as *Server) GlobalVariables(w http.ResponseWriter, r *http.Request) {
-	uid := ctx.Get(r, "user_id").(int64)
+	scope := scopeFrom(r)
 	switch r.Method {
 	case "GET":
-		gv, err := models.GetGlobalVariables(uid)
+		gv, err := models.GetGlobalVariables(scope)
 		if err != nil {
 			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusInternalServerError)
 			return
@@ -27,7 +26,7 @@ func (as *Server) GlobalVariables(w http.ResponseWriter, r *http.Request) {
 			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusBadRequest)
 			return
 		}
-		if err := models.PutGlobalVariables(gv, uid); err != nil {
+		if err := models.PutGlobalVariables(gv, scope); err != nil {
 			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusInternalServerError)
 			return
 		}

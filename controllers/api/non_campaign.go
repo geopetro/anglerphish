@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"strconv"
 
-	ctx "github.com/gophish/gophish/context"
 	"github.com/gophish/gophish/models"
 )
 
@@ -31,7 +30,7 @@ func (as *Server) NonCampaignReportsEndpoint(w http.ResponseWriter, r *http.Requ
 // bulkDeleteNonCampaignReports handles the API endpoint for deleting selected non-campaign reports
 func (as *Server) bulkDeleteNonCampaignReports(w http.ResponseWriter, r *http.Request) {
 	// Get the user ID from the context
-	uid := ctx.Get(r, "user_id").(int64)
+	scope := scopeFrom(r)
 
 	// Parse the request body
 	var req BulkDeleteNonCampaignRequest
@@ -48,7 +47,7 @@ func (as *Server) bulkDeleteNonCampaignReports(w http.ResponseWriter, r *http.Re
 	}
 
 	// Delete the reports
-	err = models.DeleteNonCampaignReportsByIds(uid, req.Ids)
+	err = models.DeleteNonCampaignReportsByIds(scope, req.Ids)
 	if err != nil {
 		JSONResponse(w, models.Response{Success: false, Message: "Error deleting non-campaign reports"}, http.StatusInternalServerError)
 		return
@@ -60,7 +59,7 @@ func (as *Server) bulkDeleteNonCampaignReports(w http.ResponseWriter, r *http.Re
 // clearNonCampaignReports handles the API endpoint for clearing non-campaign reports
 func (as *Server) clearNonCampaignReports(w http.ResponseWriter, r *http.Request) {
 	// Get the user ID from the context
-	uid := ctx.Get(r, "user_id").(int64)
+	scope := scopeFrom(r)
 
 	// Check if we have an IMAP ID filter
 	var imapId int64 = 0
@@ -72,7 +71,7 @@ func (as *Server) clearNonCampaignReports(w http.ResponseWriter, r *http.Request
 	}
 
 	// Clear the reports
-	err := models.ClearNonCampaignReports(uid, imapId)
+	err := models.ClearNonCampaignReports(scope, imapId)
 	if err != nil {
 		JSONResponse(w, models.Response{Success: false, Message: "Error clearing non-campaign reports"}, http.StatusInternalServerError)
 		return
@@ -84,7 +83,7 @@ func (as *Server) clearNonCampaignReports(w http.ResponseWriter, r *http.Request
 // getNonCampaignReports returns the non-campaign reports for the current user
 func (as *Server) getNonCampaignReports(w http.ResponseWriter, r *http.Request) {
 	// Get the user ID from the context
-	uid := ctx.Get(r, "user_id").(int64)
+	scope := scopeFrom(r)
 
 	// Check if we have an IMAP ID filter
 	var imapId int64 = 0
@@ -96,21 +95,21 @@ func (as *Server) getNonCampaignReports(w http.ResponseWriter, r *http.Request) 
 	}
 
 	// Get the stats
-	stats, err := models.GetNonCampaignStats(uid)
+	stats, err := models.GetNonCampaignStats(scope)
 	if err != nil {
 		JSONResponse(w, models.Response{Success: false, Message: "Error getting non-campaign stats"}, http.StatusInternalServerError)
 		return
 	}
 
 	// Get the recent reports (limited to 100)
-	reports, err := models.GetRecentNonCampaignReports(uid, 100, imapId)
+	reports, err := models.GetRecentNonCampaignReports(scope, 100, imapId)
 	if err != nil {
 		JSONResponse(w, models.Response{Success: false, Message: "Error getting non-campaign reports"}, http.StatusInternalServerError)
 		return
 	}
 
 	// Get list of IMAP configurations that have reports
-	imaps, err := models.GetImapConfigsWithReports(uid)
+	imaps, err := models.GetImapConfigsWithReports(scope)
 	if err != nil {
 		JSONResponse(w, models.Response{Success: false, Message: "Error getting IMAP configurations"}, http.StatusInternalServerError)
 		return

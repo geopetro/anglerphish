@@ -8,28 +8,63 @@
     <div id="flashes" class="row">
         {{template "flashes" .Flashes}}
     </div>
-    <div class="row">
-        <button type="button" class="btn btn-primary" id="new_button" data-toggle="modal" data-backdrop="static"
-            data-user-id="-1" data-target="#modal">
-            <i class="fa fa-plus"></i> New User</button>
-    </div>
-    &nbsp;
-    <div id="loading">
-        <i class="fa fa-spinner fa-spin fa-4x"></i>
-    </div>
-    <div class="row">
-        <table id="userTable" class="table" style="display:none;">
-            <thead>
-                <tr>
-                    <th>Username</th>
-                    <th>Role</th>
-                    <th>Last Login</th>
-                    <th class="col-md-2 no-sort"></th>
-                </tr>
-            </thead>
-            <tbody>
-            </tbody>
-        </table>
+    <ul class="nav nav-tabs" role="tablist">
+        <li role="presentation" class="active"><a href="#usersPane" id="users-tab" role="tab" data-toggle="tab">Users</a></li>
+        <li role="presentation"><a href="#teamsPane" id="teams-tab" role="tab" data-toggle="tab">Teams</a></li>
+    </ul>
+    <div class="tab-content">
+        <div role="tabpanel" class="tab-pane active" id="usersPane">
+            <br>
+            <div class="row">
+                <button type="button" class="btn btn-primary" id="new_button" data-toggle="modal" data-backdrop="static"
+                    data-user-id="-1" data-target="#modal">
+                    <i class="fa fa-plus"></i> New User</button>
+            </div>
+            &nbsp;
+            <div id="loading">
+                <i class="fa fa-spinner fa-spin fa-4x"></i>
+            </div>
+            <div class="row">
+                <table id="userTable" class="table" style="display:none;">
+                    <thead>
+                        <tr>
+                            <th>Username</th>
+                            <th>Role</th>
+                            <th>Last Login</th>
+                            <th class="col-md-2 no-sort"></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        <div role="tabpanel" class="tab-pane" id="teamsPane">
+            <br>
+            <div class="row">
+                <button type="button" class="btn btn-primary" id="new_team_button" data-toggle="modal" data-backdrop="static"
+                    data-target="#teamModal">
+                    <i class="fa fa-plus"></i> New Team</button>
+            </div>
+            &nbsp;
+            <div id="teamLoading" style="display:none;">
+                <i class="fa fa-spinner fa-spin fa-4x"></i>
+            </div>
+            <div class="row">
+                <table id="teamTable" class="table" style="display:none;">
+                    <thead>
+                        <tr>
+                            <th>Name</th>
+                            <th>Members</th>
+                            <th>Campaigns</th>
+                            <th class="col-md-2 no-sort"></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                    </tbody>
+                </table>
+            </div>
+        </div>
     </div>
 </div>
 <!-- Modal -->
@@ -78,10 +113,76 @@
                     <option value="user">User</option>
                     </select>
                 </div>
+                <label class="control-label">Teams:</label>
+                <span class="text-muted hidden" id="adminTeamsNote">Admins can open every team</span>
+                <span class="text-muted hidden" id="teamsLoadError">Teams could not be loaded</span>
+                <div class="row user-team-picker" id="userTeamPicker">
+                    <div class="col-xs-6" id="userTeamPickCol">
+                        <select class="form-control" id="userTeamPick" title="Team"></select>
+                    </div>
+                    <div class="col-xs-4" id="userTeamRoleCol">
+                        <select class="form-control" id="userTeamRole" title="Role in this team">
+                            <option value="operator">Operator</option>
+                            <option value="builder">Builder</option>
+                        </select>
+                    </div>
+                    <div class="col-xs-2">
+                        <button type="button" class="btn btn-primary btn-block" id="addUserTeam">
+                            <i class="fa fa-plus"></i> Add</button>
+                    </div>
+                </div>
+                <div class="select2-container select2-container--bootstrap user-team-box">
+                    <ul class="select2-selection select2-selection--multiple user-team-tags" id="userTeamTags"></ul>
+                </div>
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn btn-default" data-dismiss="modal">Close</button>
                 <button type="button" class="btn btn-primary" id="modalSubmit">Save changes</button>
+            </div>
+        </div>
+    </div>
+</div>
+<!-- Team Modal -->
+<div class="modal fade" id="teamModal" tabindex="-1" role="dialog" aria-labelledby="teamModalLabel">
+    <div class="modal-dialog" role="document">
+        <div class="modal-content">
+            <div class="modal-header">
+                <button type="button" class="close" data-dismiss="modal" aria-label="Close">
+                    <span aria-hidden="true">&times;</span>
+                </button>
+                <h4 class="modal-title" id="teamModalLabel">New Team</h4>
+            </div>
+            <div class="modal-body" id="team_modal_body">
+                <div class="row" id="teamModal.flashes"></div>
+                <label class="control-label" for="teamName">Name:</label>
+                <div class="form-group">
+                    <input type="text" class="form-control" placeholder="Team name" id="teamName" />
+                </div>
+                <div id="teamMembersSection" class="hidden">
+                    <label class="control-label">Members:</label>
+                    <div class="row user-team-picker" id="teamMemberPicker">
+                        <div class="col-xs-6" id="teamAddUserCol">
+                            <select class="form-control" id="teamAddUser" title="User"></select>
+                        </div>
+                        <div class="col-xs-4" id="teamAddRoleCol">
+                            <select class="form-control" id="teamAddRole" title="Role in this team">
+                                <option value="operator">Operator</option>
+                                <option value="builder">Builder</option>
+                            </select>
+                        </div>
+                        <div class="col-xs-2">
+                            <button type="button" class="btn btn-primary btn-block" id="teamAddMember">
+                                <i class="fa fa-plus"></i> Add</button>
+                        </div>
+                    </div>
+                    <div class="select2-container select2-container--bootstrap user-team-box">
+                        <ul class="select2-selection select2-selection--multiple user-team-tags" id="teamMemberTags"></ul>
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-default" data-dismiss="modal">Close</button>
+                <button type="button" class="btn btn-primary" id="teamModalSubmit">Save changes</button>
             </div>
         </div>
     </div>

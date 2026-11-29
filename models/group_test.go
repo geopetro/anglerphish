@@ -12,6 +12,7 @@ func (s *ModelsSuite) TestPostGroup(c *check.C) {
 	g := Group{Name: "Test Group"}
 	g.Targets = []Target{Target{BaseRecipient: BaseRecipient{Email: "test@example.com"}}}
 	g.UserId = 1
+	g.TeamId = s.scope().TeamId
 	err := PostGroup(&g)
 	c.Assert(err, check.Equals, nil)
 	c.Assert(g.Name, check.Equals, "Test Group")
@@ -25,6 +26,7 @@ func (s *ModelsSuite) TestPostGroupWithPhone(c *check.C) {
 		Phone: "+15551234567",
 	}}}
 	g.UserId = 1
+	g.TeamId = s.scope().TeamId
 	err := PostGroup(&g)
 	c.Assert(err, check.Equals, nil)
 	c.Assert(g.Name, check.Equals, "Test Phone Group")
@@ -38,6 +40,7 @@ func (s *ModelsSuite) TestPostGroupPhoneOnly(c *check.C) {
 		Phone: "+15551234567",
 	}}}
 	g.UserId = 1
+	g.TeamId = s.scope().TeamId
 	err := PostGroup(&g)
 	c.Assert(err, check.Equals, nil)
 	c.Assert(g.Name, check.Equals, "Test Phone Only Group")
@@ -48,6 +51,7 @@ func (s *ModelsSuite) TestPostGroupNoName(c *check.C) {
 	g := Group{Name: ""}
 	g.Targets = []Target{Target{BaseRecipient: BaseRecipient{Email: "test@example.com"}}}
 	g.UserId = 1
+	g.TeamId = s.scope().TeamId
 	err := PostGroup(&g)
 	c.Assert(err, check.Equals, ErrGroupNameNotSpecified)
 }
@@ -56,6 +60,7 @@ func (s *ModelsSuite) TestPostGroupNoTargets(c *check.C) {
 	g := Group{Name: "No Target Group"}
 	g.Targets = []Target{}
 	g.UserId = 1
+	g.TeamId = s.scope().TeamId
 	err := PostGroup(&g)
 	c.Assert(err, check.Equals, ErrNoTargetsSpecified)
 }
@@ -70,6 +75,7 @@ func (s *ModelsSuite) TestGetGroups(c *check.C) {
 			},
 		},
 		UserId: 1,
+		TeamId: s.scope().TeamId,
 	})
 	PostGroup(&Group{
 		Name: "Test Group 2",
@@ -79,10 +85,11 @@ func (s *ModelsSuite) TestGetGroups(c *check.C) {
 			},
 		},
 		UserId: 1,
+		TeamId: s.scope().TeamId,
 	})
 
 	// Get groups and test result.
-	groups, err := GetGroups(1)
+	groups, err := GetGroups(s.scope())
 	c.Assert(err, check.Equals, nil)
 	c.Assert(len(groups), check.Equals, 2)
 	c.Assert(len(groups[0].Targets), check.Equals, 1)
@@ -94,7 +101,7 @@ func (s *ModelsSuite) TestGetGroups(c *check.C) {
 }
 
 func (s *ModelsSuite) TestGetGroupsNoGroups(c *check.C) {
-	groups, err := GetGroups(1)
+	groups, err := GetGroups(s.scope())
 	c.Assert(err, check.Equals, nil)
 	c.Assert(len(groups), check.Equals, 0)
 }
@@ -109,11 +116,12 @@ func (s *ModelsSuite) TestGetGroup(c *check.C) {
 			},
 		},
 		UserId: 1,
+		TeamId: s.scope().TeamId,
 	}
 	c.Assert(PostGroup(originalGroup), check.Equals, nil)
 
 	// Get group and test result.
-	group, err := GetGroup(originalGroup.Id, 1)
+	group, err := GetGroup(originalGroup.Id, s.scope())
 	c.Assert(err, check.Equals, nil)
 	c.Assert(len(group.Targets), check.Equals, 1)
 	c.Assert(group.Name, check.Equals, "Test Group")
@@ -121,7 +129,7 @@ func (s *ModelsSuite) TestGetGroup(c *check.C) {
 }
 
 func (s *ModelsSuite) TestGetGroupNoGroups(c *check.C) {
-	_, err := GetGroup(1, 1)
+	_, err := GetGroup(1, s.scope())
 	c.Assert(err, check.Equals, gorm.ErrRecordNotFound)
 }
 
@@ -135,10 +143,11 @@ func (s *ModelsSuite) TestGetGroupByName(c *check.C) {
 			},
 		},
 		UserId: 1,
+		TeamId: s.scope().TeamId,
 	})
 
 	// Get group and test result.
-	group, err := GetGroupByName("Test Group", 1)
+	group, err := GetGroupByName("Test Group", s.scope())
 	c.Assert(err, check.Equals, nil)
 	c.Assert(len(group.Targets), check.Equals, 1)
 	c.Assert(group.Name, check.Equals, "Test Group")
@@ -146,7 +155,7 @@ func (s *ModelsSuite) TestGetGroupByName(c *check.C) {
 }
 
 func (s *ModelsSuite) TestGetGroupByNameNoGroups(c *check.C) {
-	_, err := GetGroupByName("Test Group", 1)
+	_, err := GetGroupByName("Test Group", s.scope())
 	c.Assert(err, check.Equals, gorm.ErrRecordNotFound)
 }
 
@@ -158,6 +167,7 @@ func (s *ModelsSuite) TestPutGroup(c *check.C) {
 		Target{BaseRecipient: BaseRecipient{Email: "test2@example.com", FirstName: "Second", LastName: "Example"}},
 	}
 	group.UserId = 1
+	group.TeamId = s.scope().TeamId
 	PostGroup(&group)
 
 	// Update one of group's targets.
@@ -183,6 +193,7 @@ func (s *ModelsSuite) TestPutGroupEmptyAttribute(c *check.C) {
 		Target{BaseRecipient: BaseRecipient{Email: "test2@example.com", FirstName: "Second", LastName: "Example"}},
 	}
 	group.UserId = 1
+	group.TeamId = s.scope().TeamId
 	PostGroup(&group)
 
 	// Update one of group's targets.
@@ -218,6 +229,7 @@ func (s *ModelsSuite) TestPutGroupUpdatePhone(c *check.C) {
 		}},
 	}
 	group.UserId = 1
+	group.TeamId = s.scope().TeamId
 	PostGroup(&group)
 
 	// Update one of group's target's phone number.
@@ -243,6 +255,7 @@ func (s *ModelsSuite) TestPostGroupInvalidPhone(c *check.C) {
 		Phone: "invalid-phone",
 	}}}
 	g.UserId = 1
+	g.TeamId = s.scope().TeamId
 	err := PostGroup(&g)
 	c.Assert(err, check.NotNil)
 	c.Assert(err.Error(), check.Equals, "Invalid phone number format")
@@ -257,6 +270,7 @@ func (s *ModelsSuite) TestPostGroupWithCustomField(c *check.C) {
 		Custom:    "Department: Engineering",
 	}}}
 	g.UserId = 1
+	g.TeamId = s.scope().TeamId
 	err := PostGroup(&g)
 	c.Assert(err, check.Equals, nil)
 	c.Assert(g.Name, check.Equals, "Test Custom Field Group")
@@ -282,6 +296,7 @@ func (s *ModelsSuite) TestPutGroupUpdateCustomField(c *check.C) {
 		}},
 	}
 	group.UserId = 1
+	group.TeamId = s.scope().TeamId
 	PostGroup(&group)
 
 	// Update one of group's target's custom field.
@@ -313,11 +328,12 @@ func (s *ModelsSuite) TestPostGroupWithAllFields(c *check.C) {
 		Custom:    "Custom: All fields test",
 	}}}
 	g.UserId = 1
+	g.TeamId = s.scope().TeamId
 	err := PostGroup(&g)
 	c.Assert(err, check.Equals, nil)
 
 	// Verify all fields are saved correctly
-	saved, err := GetGroup(g.Id, g.UserId)
+	saved, err := GetGroup(g.Id, s.scope())
 	c.Assert(err, check.Equals, nil)
 	c.Assert(len(saved.Targets), check.Equals, 1)
 	target := saved.Targets[0]
@@ -336,6 +352,7 @@ func (s *ModelsSuite) TestDeleteGroupRemovesOrphanedTargets(c *check.C) {
 		Target{BaseRecipient: BaseRecipient{Email: "orphan@example.com"}},
 	}
 	group.UserId = 1
+	group.TeamId = s.scope().TeamId
 	c.Assert(PostGroup(&group), check.Equals, nil)
 
 	c.Assert(DeleteGroup(&group), check.Equals, nil)
@@ -354,6 +371,7 @@ func (s *ModelsSuite) TestDeleteGroupKeepsTargetsStillInUse(c *check.C) {
 		Target{BaseRecipient: BaseRecipient{Email: "shared@example.com", FirstName: "Shared"}},
 	}
 	group1.UserId = 1
+	group1.TeamId = s.scope().TeamId
 	c.Assert(PostGroup(&group1), check.Equals, nil)
 
 	group2 := Group{Name: "Group Two"}
@@ -361,6 +379,7 @@ func (s *ModelsSuite) TestDeleteGroupKeepsTargetsStillInUse(c *check.C) {
 		Target{BaseRecipient: BaseRecipient{Email: "shared@example.com", FirstName: "Shared"}},
 	}
 	group2.UserId = 1
+	group2.TeamId = s.scope().TeamId
 	c.Assert(PostGroup(&group2), check.Equals, nil)
 
 	// Deleting group1 must not remove the target, since group2 still uses it.
@@ -380,6 +399,7 @@ func (s *ModelsSuite) TestDeleteGroupWithManyTargets(c *check.C) {
 		big.Targets = append(big.Targets, Target{BaseRecipient: BaseRecipient{Email: fmt.Sprintf("bulk%d@example.com", i)}})
 	}
 	big.UserId = 1
+	big.TeamId = s.scope().TeamId
 	c.Assert(PostGroup(&big), check.Equals, nil)
 
 	// Targets shared with another group, spread across the list.
@@ -390,6 +410,7 @@ func (s *ModelsSuite) TestDeleteGroupWithManyTargets(c *check.C) {
 		Target{BaseRecipient: BaseRecipient{Email: "bulk1199@example.com"}},
 	}
 	keep.UserId = 1
+	keep.TeamId = s.scope().TeamId
 	c.Assert(PostGroup(&keep), check.Equals, nil)
 
 	c.Assert(DeleteGroup(&big), check.Equals, nil)
@@ -417,6 +438,7 @@ func (s *ModelsSuite) TestPostGroupAfterDeleteUsesFreshTargetData(c *check.C) {
 		}},
 	}
 	original.UserId = 1
+	original.TeamId = s.scope().TeamId
 	c.Assert(PostGroup(&original), check.Equals, nil)
 	c.Assert(DeleteGroup(&original), check.Equals, nil)
 
@@ -429,6 +451,7 @@ func (s *ModelsSuite) TestPostGroupAfterDeleteUsesFreshTargetData(c *check.C) {
 		}},
 	}
 	reimported.UserId = 1
+	reimported.TeamId = s.scope().TeamId
 	c.Assert(PostGroup(&reimported), check.Equals, nil)
 
 	targets, err := GetTargets(reimported.Id)
@@ -449,6 +472,7 @@ func (s *ModelsSuite) TestPostGroupDoesNotOverwriteSharedTarget(c *check.C) {
 		Target{BaseRecipient: BaseRecipient{Email: "shared-detail@example.com", FirstName: "Alice", Position: "CFO"}},
 	}
 	group1.UserId = 1
+	group1.TeamId = s.scope().TeamId
 	c.Assert(PostGroup(&group1), check.Equals, nil)
 
 	// Second group supplies a different first name and omits the position.
@@ -457,6 +481,7 @@ func (s *ModelsSuite) TestPostGroupDoesNotOverwriteSharedTarget(c *check.C) {
 		Target{BaseRecipient: BaseRecipient{Email: "shared-detail@example.com", FirstName: "Mallory"}},
 	}
 	group2.UserId = 1
+	group2.TeamId = s.scope().TeamId
 	c.Assert(PostGroup(&group2), check.Equals, nil)
 
 	// The original group's view of the shared target is unchanged.
@@ -471,28 +496,29 @@ func (s *ModelsSuite) TestToggleGroupLock(c *check.C) {
 	g := Group{Name: "Test Lock Group"}
 	g.Targets = []Target{Target{BaseRecipient: BaseRecipient{Email: "test@example.com"}}}
 	g.UserId = 1
+	g.TeamId = s.scope().TeamId
 	c.Assert(PostGroup(&g), check.Equals, nil)
 	c.Assert(g.Locked, check.Equals, false)
 
 	// Lock the group
-	locked, err := ToggleGroupLock(g.Id, 1)
+	locked, err := ToggleGroupLock(g.Id, s.scope(), true)
 	c.Assert(err, check.Equals, nil)
 	c.Assert(locked.Locked, check.Equals, true)
 
 	// Unlock the group
-	unlocked, err := ToggleGroupLock(g.Id, 1)
+	unlocked, err := ToggleGroupLock(g.Id, s.scope(), true)
 	c.Assert(err, check.Equals, nil)
 	c.Assert(unlocked.Locked, check.Equals, false)
 }
 
-func (s *ModelsSuite) TestToggleGroupLockWrongUser(c *check.C) {
-	g := Group{Name: "Test Lock Group Wrong User"}
+func (s *ModelsSuite) TestToggleGroupLockWrongTeam(c *check.C) {
+	g := Group{Name: "Test Lock Group Wrong Team"}
 	g.Targets = []Target{Target{BaseRecipient: BaseRecipient{Email: "test@example.com"}}}
 	g.UserId = 1
+	g.TeamId = s.scope().TeamId
 	c.Assert(PostGroup(&g), check.Equals, nil)
 
-	// Attempt to lock with a different user ID
-	_, err := ToggleGroupLock(g.Id, 2)
+	_, err := ToggleGroupLock(g.Id, s.newTeamScope(c, "B"), true)
 	c.Assert(err, check.NotNil)
 }
 
@@ -501,16 +527,18 @@ func (s *ModelsSuite) TestGetGroupSummariesLockedField(c *check.C) {
 	g1 := Group{Name: "Unlocked Group"}
 	g1.Targets = []Target{Target{BaseRecipient: BaseRecipient{Email: "a@example.com"}}}
 	g1.UserId = 1
+	g1.TeamId = s.scope().TeamId
 	c.Assert(PostGroup(&g1), check.Equals, nil)
 
 	g2 := Group{Name: "Locked Group"}
 	g2.Targets = []Target{Target{BaseRecipient: BaseRecipient{Email: "b@example.com"}}}
 	g2.UserId = 1
+	g2.TeamId = s.scope().TeamId
 	c.Assert(PostGroup(&g2), check.Equals, nil)
-	_, err := ToggleGroupLock(g2.Id, 1)
+	_, err := ToggleGroupLock(g2.Id, s.scope(), true)
 	c.Assert(err, check.Equals, nil)
 
-	summaries, err := GetGroupSummaries(1)
+	summaries, err := GetGroupSummaries(s.scope())
 	c.Assert(err, check.Equals, nil)
 	c.Assert(len(summaries.Groups), check.Equals, 2)
 
@@ -528,6 +556,11 @@ func (s *ModelsSuite) TestGetGroupSummariesLockedField(c *check.C) {
 	}
 	c.Assert(foundUnlocked, check.Equals, true)
 	c.Assert(foundLocked, check.Equals, true)
+	for _, sum := range summaries.Groups {
+		if sum.Name == "Unlocked Group" {
+			c.Assert(sum.CreatedBy, check.Equals, g1.UserId)
+		}
+	}
 }
 
 func benchmarkPostGroup(b *testing.B, iter, size int) {
@@ -646,4 +679,154 @@ func BenchmarkPutGroup10000(b *testing.B) {
 		resetBenchmark(b)
 	}
 	tearDownBenchmark(b)
+}
+
+func postScopedGroup(c *check.C, sc Scope, name, email string) Group {
+	g := Group{Name: name, UserId: sc.UserId, TeamId: sc.TeamId}
+	g.Targets = []Target{{BaseRecipient: BaseRecipient{Email: email}}}
+	c.Assert(PostGroup(&g), check.IsNil)
+	return g
+}
+
+func (s *ModelsSuite) TestGroupTeamIsolation(c *check.C) {
+	a := s.newTeamScope(c, "A")
+	b := s.newTeamScope(c, "B")
+	g := postScopedGroup(c, a, "Staff", "a@example.com")
+
+	gs, err := GetGroups(b)
+	c.Assert(err, check.IsNil)
+	c.Assert(gs, check.HasLen, 0)
+	sums, err := GetGroupSummaries(b)
+	c.Assert(err, check.IsNil)
+	c.Assert(sums.Total, check.Equals, int64(0))
+	_, err = GetGroup(g.Id, b)
+	c.Assert(err, check.Equals, gorm.ErrRecordNotFound)
+	_, err = GetGroupByName("Staff", b)
+	c.Assert(err, check.Equals, gorm.ErrRecordNotFound)
+	_, err = ToggleGroupLock(g.Id, b, true)
+	c.Assert(err, check.Equals, gorm.ErrRecordNotFound)
+
+	put := Group{Id: g.Id, Name: "Taken", UserId: b.UserId, TeamId: b.TeamId}
+	put.Targets = []Target{{BaseRecipient: BaseRecipient{Email: "b@example.com"}}}
+	c.Assert(PutGroup(&put), check.Equals, gorm.ErrRecordNotFound)
+	c.Assert(DeleteGroup(&Group{Id: g.Id, TeamId: b.TeamId}), check.Equals, gorm.ErrRecordNotFound)
+
+	got, err := GetGroup(g.Id, a)
+	c.Assert(err, check.IsNil)
+	c.Assert(got.Name, check.Equals, "Staff")
+	c.Assert(got.Locked, check.Equals, false)
+	c.Assert(got.Targets, check.HasLen, 1)
+	c.Assert(got.Targets[0].Email, check.Equals, "a@example.com")
+}
+
+func (s *ModelsSuite) TestGroupSharedInTeam(c *check.C) {
+	x := s.newTeamScope(c, "A")
+	y := s.newMemberScope(c, x.TeamId, "Y")
+	g := postScopedGroup(c, x, "Staff", "x@example.com")
+
+	gs, err := GetGroups(y)
+	c.Assert(err, check.IsNil)
+	c.Assert(gs, check.HasLen, 1)
+	got, err := GetGroup(g.Id, y)
+	c.Assert(err, check.IsNil)
+	got.Name = "Staff Y"
+	got.TeamId, got.UserId = y.TeamId, y.UserId
+	c.Assert(PutGroup(&got), check.IsNil)
+
+	again, err := GetGroup(g.Id, x)
+	c.Assert(err, check.IsNil)
+	c.Assert(again.Name, check.Equals, "Staff Y")
+	c.Assert(again.UserId, check.Equals, x.UserId)
+}
+
+func (s *ModelsSuite) TestGroupPostIgnoresForeignId(c *check.C) {
+	a := s.newTeamScope(c, "A")
+	b := s.newTeamScope(c, "B")
+	orig := postScopedGroup(c, a, "Staff", "a@example.com")
+
+	g := Group{Id: orig.Id, Name: "Taken", UserId: b.UserId, TeamId: b.TeamId}
+	g.Targets = []Target{{BaseRecipient: BaseRecipient{Email: "b@example.com"}}}
+	c.Assert(PostGroup(&g), check.IsNil)
+	c.Assert(g.Id, check.Not(check.Equals), orig.Id)
+
+	got, err := GetGroup(orig.Id, a)
+	c.Assert(err, check.IsNil)
+	c.Assert(got.Name, check.Equals, "Staff")
+	c.Assert(got.Targets, check.HasLen, 1)
+	c.Assert(got.Targets[0].Email, check.Equals, "a@example.com")
+	_, err = GetGroup(orig.Id, b)
+	c.Assert(err, check.Equals, gorm.ErrRecordNotFound)
+	mine, err := GetGroup(g.Id, b)
+	c.Assert(err, check.IsNil)
+	c.Assert(mine.Targets, check.HasLen, 1)
+	c.Assert(mine.Targets[0].Email, check.Equals, "b@example.com")
+}
+
+func (s *ModelsSuite) TestGroupTargetsNotSharedAcrossTeams(c *check.C) {
+	a := s.newTeamScope(c, "A")
+	b := s.newTeamScope(c, "B")
+	ga := Group{Name: "Staff", UserId: a.UserId, TeamId: a.TeamId}
+	ga.Targets = []Target{{BaseRecipient: BaseRecipient{Email: "a@example.com", FirstName: "Alice"}}}
+	c.Assert(PostGroup(&ga), check.IsNil)
+	gb := Group{Name: "Staff", UserId: b.UserId, TeamId: b.TeamId}
+	gb.Targets = []Target{{BaseRecipient: BaseRecipient{Email: "a@example.com", FirstName: "Bob"}}}
+	c.Assert(PostGroup(&gb), check.IsNil)
+
+	gotA, err := GetGroup(ga.Id, a)
+	c.Assert(err, check.IsNil)
+	gotB, err := GetGroup(gb.Id, b)
+	c.Assert(err, check.IsNil)
+	c.Assert(gotA.Targets[0].FirstName, check.Equals, "Alice")
+	c.Assert(gotB.Targets[0].FirstName, check.Equals, "Bob")
+	c.Assert(gotB.Targets[0].Id, check.Not(check.Equals), gotA.Targets[0].Id)
+
+	gotB.Targets[0].FirstName = "Mallory"
+	gotB.TeamId, gotB.UserId = b.TeamId, b.UserId
+	c.Assert(PutGroup(&gotB), check.IsNil)
+	gotA, err = GetGroup(ga.Id, a)
+	c.Assert(err, check.IsNil)
+	c.Assert(gotA.Targets[0].FirstName, check.Equals, "Alice")
+	gotB, err = GetGroup(gb.Id, b)
+	c.Assert(err, check.IsNil)
+	c.Assert(gotB.Targets[0].FirstName, check.Equals, "Mallory")
+
+	// Within a team the existing target is still reused.
+	ga2 := Group{Name: "Staff 2", UserId: a.UserId, TeamId: a.TeamId}
+	ga2.Targets = []Target{{BaseRecipient: BaseRecipient{Email: "a@example.com", FirstName: "Other"}}}
+	c.Assert(PostGroup(&ga2), check.IsNil)
+	gotA2, err := GetGroup(ga2.Id, a)
+	c.Assert(err, check.IsNil)
+	c.Assert(gotA2.Targets[0].Id, check.Equals, gotA.Targets[0].Id)
+}
+
+func (s *ModelsSuite) TestGroupNameUniqueInTeam(c *check.C) {
+	a := s.newTeamScope(c, "A")
+	b := s.newTeamScope(c, "B")
+	postScopedGroup(c, a, "Staff", "a@example.com")
+	dup := Group{Name: "Staff", UserId: a.UserId, TeamId: a.TeamId, Targets: []Target{{BaseRecipient: BaseRecipient{Email: "d@example.com"}}}}
+	c.Assert(PostGroup(&dup), check.Equals, ErrGroupNameInUse)
+	postScopedGroup(c, b, "Staff", "b@example.com")
+
+	other := postScopedGroup(c, a, "Other", "o@example.com")
+	other.Name = "Staff"
+	c.Assert(PutGroup(&other), check.Equals, ErrGroupNameInUse)
+
+	legacy := Group{Name: "Staff", UserId: a.UserId, TeamId: a.TeamId}
+	c.Assert(db.Create(&legacy).Error, check.IsNil)
+	legacy.Targets = []Target{{BaseRecipient: BaseRecipient{Email: "l@example.com"}}}
+	c.Assert(PutGroup(&legacy), check.IsNil)
+}
+
+func (s *ModelsSuite) TestToggleGroupLockRefusesUnlock(c *check.C) {
+	g := Group{Name: "Refuse Unlock", UserId: 1, TeamId: s.scope().TeamId}
+	g.Targets = []Target{Target{BaseRecipient: BaseRecipient{Email: "test@example.com"}}}
+	c.Assert(PostGroup(&g), check.Equals, nil)
+	locked, err := ToggleGroupLock(g.Id, s.scope(), false)
+	c.Assert(err, check.Equals, nil)
+	c.Assert(locked.Locked, check.Equals, true)
+	_, err = ToggleGroupLock(g.Id, s.scope(), false)
+	c.Assert(err, check.Equals, ErrBuilderCannotSend)
+	got, err := GetGroup(g.Id, s.scope())
+	c.Assert(err, check.Equals, nil)
+	c.Assert(got.Locked, check.Equals, true)
 }

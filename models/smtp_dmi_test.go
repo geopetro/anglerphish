@@ -20,6 +20,7 @@ func msDMIProfile(name, method, secret string) SMTP {
 	return SMTP{
 		Name:              name,
 		UserId:            1,
+		TeamId:            defaultScope().TeamId,
 		Interface:         InterfaceMS365DMI,
 		FromAddress:       "it@example.com",
 		DMIAuthMethod:     method,
@@ -74,7 +75,7 @@ func (s *ModelsSuite) TestPostDMIProfileMicrosoftSecret(c *check.C) {
 	c.Assert(raw, check.Not(check.Equals), "s3cret")
 	c.Assert(raw, check.Matches, `^ENC:v1:.*`)
 
-	got, err := GetSMTP(p.Id, 1)
+	got, err := GetSMTP(p.Id, s.scope())
 	c.Assert(err, check.IsNil)
 	c.Assert(got.DMISecret, check.Equals, "s3cret")
 	b, err := json.Marshal(got)
@@ -96,20 +97,20 @@ func (s *ModelsSuite) TestPutDMIKeepsSecretWhenEmpty(c *check.C) {
 	upd := msDMIProfile("ms renamed", dmi.AuthClientSecret, "")
 	upd.Id = p.Id
 	c.Assert(PutSMTP(&upd), check.IsNil)
-	got, err := GetSMTP(p.Id, 1)
+	got, err := GetSMTP(p.Id, s.scope())
 	c.Assert(err, check.IsNil)
 	c.Assert(got.Name, check.Equals, "ms renamed")
 	c.Assert(got.DMISecret, check.Equals, "s3cret")
 
-	// The stored secret only counts for its owner.
+	// The stored secret only counts within its team.
 	other := msDMIProfile("ms renamed", dmi.AuthClientSecret, "")
-	other.Id, other.UserId = p.Id, 2
+	other.Id, other.TeamId = p.Id, s.newTeamScope(c, "B").TeamId
 	c.Assert(other.Validate(), check.ErrorMatches, "Client secret is required")
 
 	upd = msDMIProfile("ms renamed", dmi.AuthClientSecret, "n3w")
 	upd.Id = p.Id
 	c.Assert(PutSMTP(&upd), check.IsNil)
-	got, err = GetSMTP(p.Id, 1)
+	got, err = GetSMTP(p.Id, s.scope())
 	c.Assert(err, check.IsNil)
 	c.Assert(got.DMISecret, check.Equals, "n3w")
 }
@@ -121,7 +122,7 @@ func (s *ModelsSuite) TestPutDMIMethodChangeClearsSecret(c *check.C) {
 	upd := msDMIProfile("ms", dmi.AuthCertificate, "")
 	upd.Id = p.Id
 	c.Assert(PutSMTP(&upd), check.IsNil)
-	got, err := GetSMTP(p.Id, 1)
+	got, err := GetSMTP(p.Id, s.scope())
 	c.Assert(err, check.IsNil)
 	c.Assert(got.DMISecret, check.Not(check.Equals), "s3cret")
 	cert, key := parseCertAndKey(c, got.DMICertificate, got.DMISecret)
@@ -136,7 +137,7 @@ func (s *ModelsSuite) TestPutDMIMethodChangeClearsSecret(c *check.C) {
 func (s *ModelsSuite) TestPostDMICertificateGenerated(c *check.C) {
 	p := msDMIProfile("ms cert", dmi.AuthCertificate, "ignored")
 	c.Assert(PostSMTP(&p), check.IsNil)
-	got, err := GetSMTP(p.Id, 1)
+	got, err := GetSMTP(p.Id, s.scope())
 	c.Assert(err, check.IsNil)
 	c.Assert(got.DMISecret, check.Not(check.Equals), "ignored")
 	cert, key := parseCertAndKey(c, got.DMICertificate, got.DMISecret)
@@ -148,7 +149,7 @@ func (s *ModelsSuite) TestPostDMICertificateGenerated(c *check.C) {
 	upd := msDMIProfile("ms cert", dmi.AuthCertificate, "")
 	upd.Id = p.Id
 	c.Assert(PutSMTP(&upd), check.IsNil)
-	again, err := GetSMTP(p.Id, 1)
+	again, err := GetSMTP(p.Id, s.scope())
 	c.Assert(err, check.IsNil)
 	c.Assert(again.DMICertificate, check.Equals, got.DMICertificate)
 	c.Assert(again.DMISecret, check.Equals, got.DMISecret)
@@ -164,7 +165,7 @@ func (s *ModelsSuite) TestDMICertificateKeyLostBlocksSave(c *check.C) {
 	upd.Id, upd.UserId = p.Id, 1
 	c.Assert(upd.Validate(), check.Equals, ErrDMICertificateKeyLost)
 
-	_, err := RegenerateDMICertificate(p.Id, 1)
+	_, err := RegenerateDMICertificate(p.Id, s.scope())
 	c.Assert(err, check.IsNil)
 	c.Assert(upd.Validate(), check.IsNil)
 	c.Assert(PutSMTP(&upd), check.IsNil)
@@ -173,13 +174,13 @@ func (s *ModelsSuite) TestDMICertificateKeyLostBlocksSave(c *check.C) {
 func (s *ModelsSuite) TestRegenerateDMICertificate(c *check.C) {
 	p := msDMIProfile("ms cert", dmi.AuthCertificate, "")
 	c.Assert(PostSMTP(&p), check.IsNil)
-	before, err := GetSMTP(p.Id, 1)
+	before, err := GetSMTP(p.Id, s.scope())
 	c.Assert(err, check.IsNil)
 
-	after, err := RegenerateDMICertificate(p.Id, 1)
+	after, err := RegenerateDMICertificate(p.Id, s.scope())
 	c.Assert(err, check.IsNil)
 	c.Assert(after.DMICertificate, check.Not(check.Equals), before.DMICertificate)
-	stored, err := GetSMTP(p.Id, 1)
+	stored, err := GetSMTP(p.Id, s.scope())
 	c.Assert(err, check.IsNil)
 	c.Assert(stored.DMICertificate, check.Equals, after.DMICertificate)
 	cert, key := parseCertAndKey(c, stored.DMICertificate, stored.DMISecret)
@@ -187,7 +188,7 @@ func (s *ModelsSuite) TestRegenerateDMICertificate(c *check.C) {
 
 	sec := msDMIProfile("ms secret", dmi.AuthClientSecret, "x")
 	c.Assert(PostSMTP(&sec), check.IsNil)
-	_, err = RegenerateDMICertificate(sec.Id, 1)
+	_, err = RegenerateDMICertificate(sec.Id, s.scope())
 	c.Assert(err, check.NotNil)
 }
 
@@ -224,14 +225,14 @@ func (s *ModelsSuite) TestDMIGetDialerEncryptionLocked(c *check.C) {
 }
 
 func (s *ModelsSuite) TestDMIOperatorKeyMissing(c *check.C) {
-	p := SMTP{Name: "gws", UserId: 1, Interface: InterfaceGWSDMI, FromAddress: "it@example.com",
+	p := SMTP{Name: "gws", UserId: 1, TeamId: s.scope().TeamId, Interface: InterfaceGWSDMI, FromAddress: "it@example.com",
 		DMIAuthMethod: dmi.AuthOperatorKey, DMIAllowedDomains: "example.com"}
 	c.Assert(p.Validate(), check.ErrorMatches, "Set the operator service account in Sending Profiles > Service accounts first")
 	c.Assert(PostSMTP(&p), check.ErrorMatches, "Set the operator service account in Sending Profiles > Service accounts first")
 
 	c.Assert(SaveDMIGoogleKey(testServiceAccountJSON(c)), check.IsNil)
 	c.Assert(PostSMTP(&p), check.IsNil)
-	got, err := GetSMTP(p.Id, 1)
+	got, err := GetSMTP(p.Id, s.scope())
 	c.Assert(err, check.IsNil)
 	d, err := got.GetDialer()
 	c.Assert(err, check.IsNil)
@@ -240,12 +241,12 @@ func (s *ModelsSuite) TestDMIOperatorKeyMissing(c *check.C) {
 
 func (s *ModelsSuite) TestDMIConnectionRejectsNonDMI(c *check.C) {
 	id := s.postTestSMTP(c, "pw")
-	c.Assert(TestDMIConnection(id, 1, "a@example.com"), check.NotNil)
+	c.Assert(TestDMIConnection(id, s.scope(), "a@example.com"), check.NotNil)
 }
 
 func (s *ModelsSuite) TestLegacySMTPUnchanged(c *check.C) {
 	id := s.postTestSMTP(c, "pw")
-	got, err := GetSMTP(id, 1)
+	got, err := GetSMTP(id, s.scope())
 	c.Assert(err, check.IsNil)
 	c.Assert(got.IsDMI(), check.Equals, false)
 	d, err := got.GetDialer()
@@ -261,7 +262,7 @@ func (s *ModelsSuite) TestLegacySMTPUnchanged(c *check.C) {
 
 func (s *ModelsSuite) TestPostDMICustomerKeyValidated(c *check.C) {
 	p := SMTP{
-		Name: "gws bad key", UserId: 1, Interface: InterfaceGWSDMI, FromAddress: "it@example.com",
+		Name: "gws bad key", UserId: 1, TeamId: s.scope().TeamId, Interface: InterfaceGWSDMI, FromAddress: "it@example.com",
 		DMIAuthMethod: dmi.AuthCustomerKey, DMISecretInput: `{"client_email":"a@b.c","private_key":"garbage"}`,
 		DMIAllowedDomains: "example.com",
 	}

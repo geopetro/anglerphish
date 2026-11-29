@@ -42,6 +42,203 @@
             <h3>AnglerPhish Custom API Extensions</h3>
             <p>The following API endpoints are custom additions in AnglerPhish and are not available in the standard Gophish distribution.</p>
 
+    <!-- Campaigns and Test Emails -->
+    <div class="panel panel-default">
+        <div class="panel-heading" role="tab" id="campaignRefsHeading">
+            <h4 class="panel-title">
+                <a role="button" data-toggle="collapse" href="#campaignRefsCollapse" aria-expanded="false" aria-controls="campaignRefsCollapse">
+                    <i class="fa fa-paper-plane"></i> Campaigns and Test Sends
+                    <i class="fa fa-chevron-down pull-right"></i>
+                </a>
+            </h4>
+        </div>
+        <div id="campaignRefsCollapse" class="panel-collapse collapse" role="tabpanel" aria-labelledby="campaignRefsHeading">
+            <div class="panel-body">
+            <div class="endpoint-doc">
+                <strong><span class="label label-primary">POST</span> /api/campaigns/</strong>
+                <p>Creates a campaign. Give the template, page, sending profile, SMS template, SMS profile and groups by <code>id</code>. Scripts may send a <code>name</code> instead: it is used only when exactly one item in the active team has that name, otherwise the request is refused. When both are given the id is used.</p>
+                <pre><code>Request Body:
+{
+  "name": "Q4 Awareness",
+  "url": "https://phish.example.com",
+  "launch_date": "2026-12-01T09:00:00Z",
+  "template": {"id": 3},
+  "page": {"id": 2},
+  "smtp": {"id": 1},
+  "groups": [{"id": 4}, {"id": 5}]
+}</code></pre>
+            </div>
+
+            <div class="endpoint-doc">
+                <strong><span class="label label-primary">POST</span> /api/util/send_test_email</strong>
+                <p>Sends a test email. Give the template, page and sending profile by <code>id</code>. Scripts may send a <code>name</code> instead: it is used only when exactly one item in the active team has that name, otherwise the request is refused. When both are given the id is used.</p>
+                <pre><code>Request Body:
+{
+  "template": {"id": 3},
+  "page": {"id": 2},
+  "smtp": {"id": 1},
+  "url": "https://phish.example.com",
+  "first_name": "Ada",
+  "last_name": "Lovelace",
+  "email": "ada@example.com"
+}</code></pre>
+            </div>
+
+            <div class="endpoint-doc">
+                <strong><span class="label label-primary">POST</span> /api/util/send_test_sms</strong>
+                <p>Sends a test SMS. Give the SMS template and SMS profile by <code>id</code>. Scripts may send a <code>name</code> instead: it is used only when exactly one item in the active team has that name, otherwise the request is refused. When both are given the id is used.</p>
+                <pre><code>Request Body:
+{
+  "sms_template": {"id": 6},
+  "sms": {"id": 2},
+  "phone": "+15550002222"
+}</code></pre>
+            </div>
+
+            <div class="endpoint-doc">
+                <strong><span class="label label-primary">POST</span> /api/campaign_sets/</strong>
+                <p>Creates a campaign set. Give each campaign's template, page, sending profile, SMS template, SMS profile and groups by <code>id</code>. Scripts may send a <code>name</code> instead: it is used only when exactly one item in the active team has that name, otherwise the request is refused. When both are given the id is used.</p>
+                <pre><code>Request Body:
+{
+  "name": "Q4 Set",
+  "campaigns": [{
+    "name": "Q4 Invoice",
+    "type": "email",
+    "url": "https://phish.example.com",
+    "template": {"id": 3},
+    "page": {"id": 2},
+    "smtp": {"id": 1},
+    "groups": [{"id": 4}]
+  }]
+}</code></pre>
+            </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Teams API -->
+    <div class="panel panel-default">
+        <div class="panel-heading" role="tab" id="teamsApiHeading">
+            <h4 class="panel-title">
+                <a role="button" data-toggle="collapse" href="#teamsApiCollapse" aria-expanded="false" aria-controls="teamsApiCollapse">
+                    <i class="fa fa-users"></i> Teams API
+                    <i class="fa fa-chevron-down pull-right"></i>
+                </a>
+            </h4>
+        </div>
+        <div id="teamsApiCollapse" class="panel-collapse collapse" role="tabpanel" aria-labelledby="teamsApiHeading">
+            <div class="panel-body">
+            <p>Every item belongs to a team and API calls only see the items of one team, the active team. The web interface calls the team switcher a workspace.</p>
+            <ul>
+                <li>Send <code>X-Team-Id: N</code> to pick the team. Without it the team of the browser session is used, then the user's first team.</li>
+                <li>A team the user cannot access returns <code>403</code> with "You do not have access to this team". A non-admin user in no team gets <code>403</code> with "You are not a member of any team."</li>
+                <li>Admins can use any team. Other users need to be a member.</li>
+                <li>Campaigns return <code>created_by</code> and <code>launched_by</code> (user ids). Other items return <code>created_by</code>.</li>
+                <li>Names of templates, SMS templates, pages, sending profiles, SMS profiles, groups and URL templates must be unique within the team. A duplicate returns <code>409</code> with "... name already in use".</li>
+            </ul>
+
+            <div class="endpoint-doc">
+                <strong><span class="label label-success">GET</span> /api/teams/mine</strong>
+                <p>Returns the teams the user can use, the active team id and the user's role in it. <a class="example-toggle" data-toggle="collapse" data-target="#teamsMineExample"><small>[Show Example]</small></a></p>
+                <div id="teamsMineExample" class="collapse">
+                <pre><code>Response: 200 OK
+{
+  "teams": [{"id": 1, "name": "Default", "is_default": true}],
+  "active_id": 1,
+  "role": "operator"
+}</code></pre>
+                </div>
+            </div>
+
+            <div class="endpoint-doc">
+                <strong><span class="label label-primary">POST</span> /api/teams/active</strong>
+                <p>Switches the active team of the browser session. Works only from the web interface. API key requests get <code>400</code> with "Switch teams from the web interface or send the X-Team-Id header". <code>403</code> if the team is not accessible.</p>
+                <pre><code>Request Body:
+{
+  "team_id": 2
+}</code></pre>
+            </div>
+
+            <div class="endpoint-doc">
+                <strong><span class="label label-success">GET</span> /api/teams/active/users</strong>
+                <p>Returns the usernames of the active team's members, keyed by user id, for example <code>{"1": "admin", "4": "ada"}</code>.</p>
+            </div>
+
+            <div class="endpoint-doc">
+                <strong><span class="label label-success">GET</span> /api/in_use?kind=page&amp;id=2</strong>
+                <p>Lists the running campaigns in the active team that use an item. <code>kind</code> is <code>page</code>, <code>template</code>, <code>sms_template</code>, <code>smtp</code> or <code>sms</code>. <code>400</code> for an invalid id or kind. <a class="example-toggle" data-toggle="collapse" data-target="#inUseExample"><small>[Show Example]</small></a></p>
+                <div id="inUseExample" class="collapse">
+                <pre><code>Response: 200 OK
+{
+  "campaigns": [{"id": 12, "name": "Q4 Awareness"}]
+}</code></pre>
+                </div>
+            </div>
+
+            <h4>Managing teams (admin only)</h4>
+            <p>These endpoints return <code>403</code> for non-admin users. Creating returns <code>201</code>, invalid input returns <code>400</code> and an unknown team returns <code>404</code>.</p>
+
+            <div class="endpoint-doc">
+                <strong><span class="label label-success">GET</span> /api/teams/</strong>
+                <p>Returns all teams.</p>
+            </div>
+
+            <div class="endpoint-doc">
+                <strong><span class="label label-primary">POST</span> /api/teams/</strong>
+                <p>Creates a team. The name is required and must be unique.</p>
+                <pre><code>Request Body:
+{
+  "name": "Client A"
+}</code></pre>
+            </div>
+
+            <div class="endpoint-doc">
+                <strong><span class="label label-success">GET</span> /api/teams/:id</strong>
+                <p>Returns <code>{"team": {...}, "members": [...]}</code>.</p>
+            </div>
+
+            <div class="endpoint-doc">
+                <strong><span class="label label-warning">PUT</span> /api/teams/:id</strong>
+                <p>Renames a team. The default team can be renamed.</p>
+            </div>
+
+            <div class="endpoint-doc">
+                <strong><span class="label label-danger">DELETE</span> /api/teams/:id</strong>
+                <p>Deletes a team. The default team and teams that still have items cannot be deleted.</p>
+            </div>
+
+            <div class="endpoint-doc">
+                <strong><span class="label label-warning">PUT</span> /api/teams/:id/members</strong>
+                <p>Adds a user to the team or changes their role. <code>role</code> is <code>operator</code> or <code>builder</code>.</p>
+                <pre><code>Request Body:
+{
+  "user_id": 4,
+  "role": "builder"
+}</code></pre>
+            </div>
+
+            <div class="endpoint-doc">
+                <strong><span class="label label-danger">DELETE</span> /api/teams/:id/members/:uid</strong>
+                <p>Removes a user from the team. Their items stay in the team.</p>
+            </div>
+
+            <h4>Users</h4>
+            <p><code>GET /api/users/</code> returns each user with <code>teams</code>, a list of <code>{"team_id": 1, "role": "operator", "team_name": "Default", "is_admin": false}</code>. <code>POST</code> and <code>PUT</code> on <code>/api/users/</code> accept <code>teams</code> as <code>[{"team_id": 1, "role": "builder"}]</code>. Only admins may send <code>teams</code>.</p>
+
+            <h4>Builder restrictions</h4>
+            <p>A Builder prepares drafts but cannot send. These requests return <code>403</code> with "Builders can prepare drafts but cannot send or launch.":</p>
+            <ul>
+                <li><code>POST</code> and <code>DELETE</code> on campaigns, completing a campaign (<code>/complete</code>) and resending messages (<code>/resend</code>).</li>
+                <li><code>POST</code> and <code>DELETE</code> on campaign sets and completing a campaign set.</li>
+                <li>Launching a draft campaign set.</li>
+                <li><code>POST /api/util/send_test_email</code>, <code>POST /api/util/send_test_sms</code> and <code>POST /api/smtp/:id/dmi/test</code>.</li>
+                <li>Unlocking a locked group. Locking is allowed.</li>
+            </ul>
+            <p>Creating, editing and deleting sending profiles and SMS profiles, and regenerating Direct Injection certificates, return <code>403</code> with "Only operators can manage sending profiles." Builders can still read profiles and pick them in drafts.</p>
+            </div>
+        </div>
+    </div>
+
     <!-- URL Templates API -->
     <div class="panel panel-default">
         <div class="panel-heading" role="tab" id="urlTemplatesHeading">
@@ -664,7 +861,7 @@ Response: 200 OK
                     <tr><td><code>enable_mfa</code></td><td>boolean</td><td>Enable MFA simulation for this landing page</td></tr>
                     <tr><td><code>mfa_sms_profile_id</code></td><td>integer</td><td>ID of the SMS profile to use for sending verification codes</td></tr>
                     <tr><td><code>mfa_from</code></td><td>string</td><td>Override sender ID for MFA SMS (optional, uses profile default if empty)</td></tr>
-                    <tr><td><code>mfa_message</code></td><td>string</td><td>SMS message template. Use <code>&#123;&#123;.Code&#125;&#125;</code> for the code. Default: "Your verification code is: &#123;&#123;.Code&#125;&#125;"</td></tr>
+                    <tr><td><code>mfa_message</code></td><td>string</td><td>SMS message template. It must contain <code>&#123;&#123;.Code&#125;&#125;</code> and fit in 160 characters. Default: "Your verification code is: &#123;&#123;.Code&#125;&#125;"</td></tr>
                     <tr><td><code>mfa_code_length</code></td><td>integer</td><td>Length of verification code (4, 6, or 8). Default: 6</td></tr>
                     <tr><td><code>mfa_code_type</code></td><td>string</td><td>Code type: "numeric", "alpha", or "alphanumeric". Default: "numeric"</td></tr>
                     <tr><td><code>mfa_inject_page</code></td><td>boolean</td><td>If true, shows built-in MFA verification page. If false, you handle MFA in your landing page HTML. Default: true</td></tr>

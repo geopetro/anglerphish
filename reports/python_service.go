@@ -284,8 +284,8 @@ func isCampaignComplete(status string) bool {
 	return status == models.CampaignComplete || status == "Complete"
 }
 
-// ValidateCampaignData checks campaigns owned by uid before report generation.
-func ValidateCampaignData(campaignIDs []int64, uid int64) (*ValidationResult, error) {
+// ValidateCampaignData checks campaigns of the scope's team before report generation.
+func ValidateCampaignData(campaignIDs []int64, sc models.Scope) (*ValidationResult, error) {
 	result := &ValidationResult{
 		Valid:               true,
 		Errors:              []string{},
@@ -302,7 +302,7 @@ func ValidateCampaignData(campaignIDs []int64, uid int64) (*ValidationResult, er
 
 	validCampaigns := 0
 	for _, id := range campaignIDs {
-		campaign, err := models.GetCampaign(id, uid)
+		campaign, err := models.GetCampaign(id, sc)
 		if err != nil {
 			result.Errors = append(result.Errors, fmt.Sprintf("Campaign ID %d: not found or access denied", id))
 			continue
@@ -313,7 +313,7 @@ func ValidateCampaignData(campaignIDs []int64, uid int64) (*ValidationResult, er
 			result.IncompleteCampaigns = append(result.IncompleteCampaigns, fmt.Sprintf("%s (ID: %d)", campaign.Name, id))
 		}
 
-		campaignResults, err := models.GetCampaignResults(id, uid)
+		campaignResults, err := models.GetCampaignResults(id, sc)
 		if err != nil {
 			result.Warnings = append(result.Warnings, fmt.Sprintf("Campaign '%s' (ID: %d): Unable to retrieve results - %v", campaign.Name, id, err))
 		} else {
@@ -342,9 +342,9 @@ func ValidateCampaignData(campaignIDs []int64, uid int64) (*ValidationResult, er
 	return result, nil
 }
 
-// campaignReportData builds the report data for one campaign owned by uid.
-func campaignReportData(id, uid int64) (map[string]interface{}, error) {
-	campaign, err := models.GetCampaign(id, uid)
+// campaignReportData builds the report data for one campaign of the scope's team.
+func campaignReportData(id int64, sc models.Scope) (map[string]interface{}, error) {
+	campaign, err := models.GetCampaign(id, sc)
 	if err != nil {
 		return nil, err
 	}
@@ -386,7 +386,7 @@ func campaignReportData(id, uid int64) (map[string]interface{}, error) {
 		}
 	}
 
-	campaignResults, err := models.GetCampaignResults(id, uid)
+	campaignResults, err := models.GetCampaignResults(id, sc)
 	if err != nil {
 		log.Errorf("Error getting campaign results for ID %d: %v", id, err)
 		return campaignData, nil
@@ -396,13 +396,13 @@ func campaignReportData(id, uid int64) (map[string]interface{}, error) {
 	return campaignData, nil
 }
 
-// FetchCampaignData retrieves the report data for campaigns owned by uid.
-func FetchCampaignData(campaignIDs []int64, uid int64) (*ReportData, error) {
+// FetchCampaignData retrieves the report data for campaigns of the scope's team.
+func FetchCampaignData(campaignIDs []int64, sc models.Scope) (*ReportData, error) {
 	data := &ReportData{Campaigns: make([]map[string]interface{}, 0, len(campaignIDs))}
 	for _, id := range campaignIDs {
-		campaignData, err := campaignReportData(id, uid)
+		campaignData, err := campaignReportData(id, sc)
 		if err != nil {
-			log.Errorf("Failed to get campaign %d for user %d: %v", id, uid, err)
+			log.Errorf("Failed to get campaign %d for team %d: %v", id, sc.TeamId, err)
 			continue
 		}
 		data.Campaigns = append(data.Campaigns, campaignData)
@@ -413,9 +413,9 @@ func FetchCampaignData(campaignIDs []int64, uid int64) (*ReportData, error) {
 	return data, nil
 }
 
-// FetchCampaignSetData retrieves the report data for a campaign set owned by uid.
-func FetchCampaignSetData(campaignSetID, uid int64) (*ReportData, error) {
-	campaignSet, err := models.GetCampaignSet(campaignSetID, uid)
+// FetchCampaignSetData retrieves the report data for a campaign set of the scope's team.
+func FetchCampaignSetData(campaignSetID int64, sc models.Scope) (*ReportData, error) {
+	campaignSet, err := models.GetCampaignSet(campaignSetID, sc)
 	if err != nil {
 		return nil, fmt.Errorf("campaign set %d not found or access denied", campaignSetID)
 	}
@@ -427,7 +427,7 @@ func FetchCampaignSetData(campaignSetID, uid int64) (*ReportData, error) {
 		return nil, fmt.Errorf("campaign set %d has no campaigns", campaignSetID)
 	}
 	// Load each campaign in full; the set only carries summaries
-	data, err := FetchCampaignData(ids, uid)
+	data, err := FetchCampaignData(ids, sc)
 	if err != nil {
 		return nil, err
 	}

@@ -17,6 +17,7 @@ func (s *ModelsSuite) TestSMSRequestValidate(c *check.C) {
 			"auth_token": "test_token"
 		}`,
 		UserId: 1,
+		TeamId: s.scope().TeamId,
 	}
 	err := PostSMS(&sms)
 	c.Assert(err, check.Equals, nil)
@@ -26,6 +27,7 @@ func (s *ModelsSuite) TestSMSRequestValidate(c *check.C) {
 		Name:   "Test SMS Template",
 		Text:   "This is a test SMS template with {{.FirstName}} and {{.URL}}",
 		UserId: 1,
+		TeamId: s.scope().TeamId,
 	}
 	err = PostSMSTemplate(&template)
 	c.Assert(err, check.Equals, nil)
@@ -35,6 +37,7 @@ func (s *ModelsSuite) TestSMSRequestValidate(c *check.C) {
 		Name:   "Test Page",
 		HTML:   "<html>Test</html>",
 		UserId: 1,
+		TeamId: s.scope().TeamId,
 	}
 	err = PostPage(&p)
 	c.Assert(err, check.Equals, nil)
@@ -69,6 +72,7 @@ func (s *ModelsSuite) TestSMSRequestValidateNoPhone(c *check.C) {
 			"auth_token": "test_token"
 		}`,
 		UserId: 1,
+		TeamId: s.scope().TeamId,
 	}
 	err := PostSMS(&sms)
 	c.Assert(err, check.Equals, nil)
@@ -110,6 +114,7 @@ func (s *ModelsSuite) TestSMSRequestGenerate(c *check.C) {
 			"auth_token": "test_token"
 		}`,
 		UserId: 1,
+		TeamId: s.scope().TeamId,
 	}
 	err := PostSMS(&sms)
 	c.Assert(err, check.Equals, nil)
@@ -119,6 +124,7 @@ func (s *ModelsSuite) TestSMSRequestGenerate(c *check.C) {
 		Name:   "Test SMS Template",
 		Text:   "Hello {{.FirstName}}, please check {{.URL}}. Your phone number is {{.Phone}}",
 		UserId: 1,
+		TeamId: s.scope().TeamId,
 	}
 	err = PostSMSTemplate(&template)
 	c.Assert(err, check.Equals, nil)
@@ -128,6 +134,7 @@ func (s *ModelsSuite) TestSMSRequestGenerate(c *check.C) {
 		Name:   "Test Page",
 		HTML:   "<html>Test</html>",
 		UserId: 1,
+		TeamId: s.scope().TeamId,
 	}
 	err = PostPage(&p)
 	c.Assert(err, check.Equals, nil)
@@ -168,6 +175,7 @@ func (s *ModelsSuite) TestPostSMSRequest(c *check.C) {
 			"auth_token": "test_token"
 		}`,
 		UserId: 1,
+		TeamId: s.scope().TeamId,
 	}
 	err := PostSMS(&sms)
 	c.Assert(err, check.Equals, nil)
@@ -177,6 +185,7 @@ func (s *ModelsSuite) TestPostSMSRequest(c *check.C) {
 		Name:   "Test SMS Template",
 		Text:   "Hello {{.FirstName}}, please check {{.URL}}",
 		UserId: 1,
+		TeamId: s.scope().TeamId,
 	}
 	err = PostSMSTemplate(&template)
 	c.Assert(err, check.Equals, nil)
@@ -186,6 +195,7 @@ func (s *ModelsSuite) TestPostSMSRequest(c *check.C) {
 		Name:   "Test Page",
 		HTML:   "<html>Test</html>",
 		UserId: 1,
+		TeamId: s.scope().TeamId,
 	}
 	err = PostPage(&p)
 	c.Assert(err, check.Equals, nil)
@@ -225,6 +235,7 @@ func (s *ModelsSuite) TestGetSMSRequestByResultId(c *check.C) {
 			"auth_token": "test_token"
 		}`,
 		UserId: 1,
+		TeamId: s.scope().TeamId,
 	}
 	err := PostSMS(&sms)
 	c.Assert(err, check.Equals, nil)
@@ -234,6 +245,7 @@ func (s *ModelsSuite) TestGetSMSRequestByResultId(c *check.C) {
 		Name:   "Test SMS Template",
 		Text:   "Hello {{.FirstName}}, please check {{.URL}}",
 		UserId: 1,
+		TeamId: s.scope().TeamId,
 	}
 	err = PostSMSTemplate(&template)
 	c.Assert(err, check.Equals, nil)
@@ -243,6 +255,7 @@ func (s *ModelsSuite) TestGetSMSRequestByResultId(c *check.C) {
 		Name:   "Test Page",
 		HTML:   "<html>Test</html>",
 		UserId: 1,
+		TeamId: s.scope().TeamId,
 	}
 	err = PostPage(&p)
 	c.Assert(err, check.Equals, nil)
@@ -318,6 +331,7 @@ func (s *ModelsSuite) TestSMSRequestGetDialer(c *check.C) {
 			"auth_token": "test_token"
 		}`,
 		UserId: 1,
+		TeamId: s.scope().TeamId,
 	}
 	err := PostSMS(&sms)
 	c.Assert(err, check.Equals, nil)
@@ -349,6 +363,7 @@ func (s *ModelsSuite) TestSMSRequestGetSMSFromAndTo(c *check.C) {
 			"auth_token": "test_token"
 		}`,
 		UserId: 1,
+		TeamId: s.scope().TeamId,
 	}
 	err := PostSMS(&sms)
 	c.Assert(err, check.Equals, nil)

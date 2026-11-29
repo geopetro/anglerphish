@@ -18,6 +18,7 @@ import (
 type QRCode struct {
 	Id        int64     `json:"id" gorm:"column:id; primary_key:yes"`
 	UserId    int64     `json:"user_id" gorm:"column:user_id"`
+	TeamId    int64     `json:"-" gorm:"column:team_id"`
 	URL       string    `json:"url" gorm:"column:url"`
 	Size      string    `json:"size" gorm:"column:size"`
 	Filename  string    `json:"filename,omitempty" gorm:"column:filename"` // Optional filename for download
@@ -29,23 +30,25 @@ func (QRCode) TableName() string {
 	return "qr_codes"
 }
 
-// GetQRCodes returns all QR codes in the database
-func GetQRCodes(uid int64) ([]QRCode, error) {
+// GetQRCodes returns the QR codes of the scope's team
+func GetQRCodes(s Scope) ([]QRCode, error) {
 	qr_codes := []QRCode{}
-	err := db.Where("user_id=?", uid).Order("created_at desc").Find(&qr_codes).Error
+	err := db.Where("team_id=?", s.TeamId).Order("created_at desc").Find(&qr_codes).Error
 	return qr_codes, err
 }
 
-// GetQRCode returns the QRCode with the given id and user_id
-func GetQRCode(id int64, uid int64) (QRCode, error) {
+// GetQRCode returns the QRCode with the given id in the scope's team
+func GetQRCode(id int64, s Scope) (QRCode, error) {
 	qr := QRCode{}
-	err := db.Where("user_id=? and id=?", uid, id).First(&qr).Error
+	err := db.Where("team_id=? and id=?", s.TeamId, id).First(&qr).Error
 	return qr, err
 }
 
 // Save adds a QRCode to the database
-func (qr *QRCode) Save(uid int64) error {
-	qr.UserId = uid
+func (qr *QRCode) Save(s Scope) error {
+	qr.Id = 0
+	qr.TeamId = s.TeamId
+	qr.UserId = s.UserId
 	qr.CreatedAt = time.Now().UTC()
 	return db.Save(qr).Error
 }

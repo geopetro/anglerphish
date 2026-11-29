@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/PuerkitoBio/goquery"
 	log "github.com/gophish/gophish/logger"
@@ -12,7 +13,8 @@ import (
 // Page contains the fields used for a Page model
 type Page struct {
 	Id                 int64     `json:"id" gorm:"column:id; primary_key:yes"`
-	UserId             int64     `json:"-" gorm:"column:user_id"`
+	UserId             int64     `json:"created_by" gorm:"column:user_id"`
+	TeamId             int64     `json:"-" gorm:"column:team_id"`
 	Name               string    `json:"name"`
 	HTML               string    `json:"html" gorm:"column:html"`
 	CaptureCredentials bool      `json:"capture_credentials" gorm:"column:capture_credentials"`
@@ -32,6 +34,9 @@ type Page struct {
 
 // ErrPageNameNotSpecified is thrown if the name of the landing page is blank.
 var ErrPageNameNotSpecified = errors.New("Page Name not specified")
+
+// ErrPageNameInUse is returned when another page of the team has the name.
+var ErrPageNameInUse = errors.New("Page name already in use")
 
 // ErrRedirectUrlNotSpecified is thrown if the name of the landing page is blank.
 // var ErrRedirectUrlNotSpecified = errors.New("Redirect URL not specified")
@@ -81,10 +86,50 @@ func (p *Page) parseHTML() error {
 	return err
 }
 
+// ErrMFAMessageNoCode is returned when an MFA message lacks the code placeholder.
+var ErrMFAMessageNoCode = errors.New("The SMS message must contain {{.Code}}")
+
+// ErrMFAMessageTooLong is returned when an MFA message exceeds one SMS.
+var ErrMFAMessageTooLong = errors.New("The SMS message must fit in 160 characters")
+
+// PhoneInputName returns the name of the page's phone field (an input, select
+// or textarea named "phone" in any case), or "" when the page has none.
+func (p *Page) PhoneInputName() string {
+	d, err := goquery.NewDocumentFromReader(strings.NewReader(p.HTML))
+	if err != nil {
+		return ""
+	}
+	name := ""
+	d.Find("input, select, textarea").EachWithBreak(func(_ int, f *goquery.Selection) bool {
+		if n, ok := f.Attr("name"); ok && strings.EqualFold(n, "phone") {
+			name = n
+			return false
+		}
+		return true
+	})
+	return name
+}
+
+func (p *Page) validateMFAMessage() error {
+	if !p.EnableMFA || p.MFAMessage == "" {
+		return nil
+	}
+	if !strings.Contains(p.MFAMessage, "{{.Code}}") {
+		return ErrMFAMessageNoCode
+	}
+	if utf8.RuneCountInString(p.MFAMessage) > 160 {
+		return ErrMFAMessageTooLong
+	}
+	return nil
+}
+
 // Validate ensures that a page contains the appropriate details
 func (p *Page) Validate() error {
 	if p.Name == "" {
 		return ErrPageNameNotSpecified
+	}
+	if err := p.validateMFAMessage(); err != nil {
+		return err
 	}
 	// if p.RedirectURL == "" {
 	// 	return ErrRedirectUrlNotSpecified
@@ -103,10 +148,10 @@ func (p *Page) Validate() error {
 	return p.parseHTML()
 }
 
-// GetPages returns the pages owned by the given user.
-func GetPages(uid int64) ([]Page, error) {
+// GetPages returns the pages of the scope's team.
+func GetPages(s Scope) ([]Page, error) {
 	ps := []Page{}
-	err := db.Where("user_id=?", uid).Find(&ps).Error
+	err := db.Where("team_id=?", s.TeamId).Find(&ps).Error
 	if err != nil {
 		log.Error(err)
 		return ps, err
@@ -114,20 +159,20 @@ func GetPages(uid int64) ([]Page, error) {
 	return ps, err
 }
 
-// GetPage returns the page, if it exists, specified by the given id and user_id.
-func GetPage(id int64, uid int64) (Page, error) {
+// GetPage returns the page with the given id in the scope's team.
+func GetPage(id int64, s Scope) (Page, error) {
 	p := Page{}
-	err := db.Where("user_id=? and id=?", uid, id).Find(&p).Error
+	err := db.Where("team_id=? and id=?", s.TeamId, id).Find(&p).Error
 	if err != nil {
 		log.Error(err)
 	}
 	return p, err
 }
 
-// GetPageByName returns the page, if it exists, specified by the given name and user_id.
-func GetPageByName(n string, uid int64) (Page, error) {
+// GetPageByName returns the page with the given name in the scope's team.
+func GetPageByName(n string, s Scope) (Page, error) {
 	p := Page{}
-	err := db.Where("user_id=? and name=?", uid, n).Find(&p).Error
+	err := db.Where("team_id=? and name=?", s.TeamId, n).Find(&p).Error
 	if err != nil {
 		log.Error(err)
 	}
@@ -136,9 +181,13 @@ func GetPageByName(n string, uid int64) (Page, error) {
 
 // PostPage creates a new page in the database.
 func PostPage(p *Page) error {
+	p.Id = 0
 	err := p.Validate()
 	if err != nil {
 		log.Error(err)
+		return err
+	}
+	if err = checkNameFree("pages", p.Name, Scope{TeamId: p.TeamId}, 0, ErrPageNameInUse); err != nil {
 		return err
 	}
 	// Insert into the DB
@@ -149,14 +198,20 @@ func PostPage(p *Page) error {
 	return err
 }
 
-// PutPage edits an existing Page in the database.
+// PutPage edits an existing Page of p.TeamId. The creator is kept.
 // Per the PUT Method RFC, it presumes all data for a page is provided.
 func PutPage(p *Page) error {
 	err := p.Validate()
 	if err != nil {
 		return err
 	}
-	err = db.Where("id=?", p.Id).Save(p).Error
+	if p.UserId, err = teamRowCreator("pages", p.Id, p.TeamId); err != nil {
+		return err
+	}
+	if err = checkNameFree("pages", p.Name, Scope{TeamId: p.TeamId}, p.Id, ErrPageNameInUse); err != nil {
+		return err
+	}
+	err = db.Where("id=? and team_id=?", p.Id, p.TeamId).Save(p).Error
 	if err != nil {
 		log.Error(err)
 	}
@@ -164,9 +219,8 @@ func PutPage(p *Page) error {
 }
 
 // DeletePage deletes an existing page in the database.
-// An error is returned if a page with the given user id and page id is not found.
-func DeletePage(id int64, uid int64) error {
-	err := db.Where("user_id=?", uid).Delete(Page{Id: id}).Error
+func DeletePage(id int64, s Scope) error {
+	err := db.Where("team_id=?", s.TeamId).Delete(Page{Id: id}).Error
 	if err != nil {
 		log.Error(err)
 	}
@@ -174,8 +228,8 @@ func DeletePage(id int64, uid int64) error {
 }
 
 // DeletePages deletes multiple pages in the database.
-// It verifies that each page belongs to the specified user before deletion.
-func DeletePages(ids []int64, uid int64) error {
+// It verifies that each page belongs to the scope's team before deletion.
+func DeletePages(ids []int64, s Scope) error {
 	// Start a transaction
 	tx := db.Begin()
 	if tx.Error != nil {
@@ -183,9 +237,8 @@ func DeletePages(ids []int64, uid int64) error {
 	}
 
 	for _, id := range ids {
-		// Verify the page belongs to this user
 		p := Page{}
-		err := tx.Where("user_id=? and id=?", uid, id).First(&p).Error
+		err := tx.Where("team_id=? and id=?", s.TeamId, id).First(&p).Error
 		if err != nil {
 			tx.Rollback()
 			log.Error(err)
@@ -193,7 +246,7 @@ func DeletePages(ids []int64, uid int64) error {
 		}
 
 		// Delete the page
-		err = tx.Where("user_id=?", uid).Delete(Page{Id: id}).Error
+		err = tx.Where("team_id=?", s.TeamId).Delete(Page{Id: id}).Error
 		if err != nil {
 			tx.Rollback()
 			log.Error(err)

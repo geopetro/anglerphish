@@ -32,24 +32,35 @@ func reportRequest(method, path string, body interface{}, user models.User, vars
 	req := httptest.NewRequest(method, path, &buf)
 	req.Header.Set("Content-Type", "application/json")
 	req = ctx.Set(req, "user", user)
+	req = ctx.Set(req, "user_id", user.Id)
+	if team, err := models.FirstTeam(user); err == nil {
+		req = ctx.Set(req, "team_id", team.Id)
+	}
 	if vars != nil {
 		req = mux.SetURLVars(req, vars)
 	}
 	return req
 }
 
-func TestQueueReportOnlyAcceptsOwnCampaigns(t *testing.T) {
+func TestQueueReportOnlyAcceptsTeamCampaigns(t *testing.T) {
 	testCtx := setupTest(t)
 	setupReports(t)
-	createTestData(t) // campaign 1, owned by the admin
+	createTestData(t) // campaign 1, in the Default team
 	other := createUnpriviledgedUser(t, models.RoleUser)
+	b := models.Team{Name: "B"}
+	if err := models.PostTeam(&b); err != nil {
+		t.Fatal(err)
+	}
+	if err := models.SetUserTeams(other.Id, []models.TeamMember{{TeamId: b.Id, Role: models.TeamRoleOperator}}); err != nil {
+		t.Fatal(err)
+	}
 
-	// Another user can't report on the admin's campaign
+	// A member of another team can't report on the Default team's campaign
 	w := httptest.NewRecorder()
 	testCtx.apiServer.QueueReport(w, reportRequest(http.MethodPost, "/api/reports/queue",
 		map[string]interface{}{"campaign_ids": []int64{1}, "format": "word"}, *other, nil))
 	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for someone else's campaign, got %d", w.Code)
+		t.Fatalf("expected 400 for another team's campaign, got %d", w.Code)
 	}
 
 	// The owner can
@@ -62,7 +73,7 @@ func TestQueueReportOnlyAcceptsOwnCampaigns(t *testing.T) {
 	}
 	var resp reports.AsyncReportResponse
 	json.NewDecoder(w.Body).Decode(&resp)
-	report, err := models.GetReport(resp.JobID, testCtx.admin.Id)
+	report, err := models.GetReport(resp.JobID, testCtx.scope)
 	if err != nil {
 		t.Fatalf("queued report not found: %v", err)
 	}
@@ -142,7 +153,7 @@ func TestDownloadReportStreamsFileWithSafeName(t *testing.T) {
 	if err != nil {
 		t.Fatalf("save failed: %v", err)
 	}
-	report := models.Report{UserId: testCtx.admin.Id, Format: "excel", CampaignIds: "[1]", Status: models.ReportStatusCompleted,
+	report := models.Report{UserId: testCtx.admin.Id, TeamId: testCtx.scope.TeamId, Format: "excel", CampaignIds: "[1]", Status: models.ReportStatusCompleted,
 		FilePath: path, FileName: "Anglerphish_Q3_2026-11-15.xlsx", FileSize: 10}
 	if err := models.PostReport(&report); err != nil {
 		t.Fatalf("post report: %v", err)
@@ -165,12 +176,13 @@ func TestDownloadReportStreamsFileWithSafeName(t *testing.T) {
 		t.Fatalf("downloads must not set CORS headers")
 	}
 
-	// Another user can't download it
+	// A member of another team can't download it
 	other := createUnpriviledgedUser(t, models.RoleUser)
+	moveToNewTeam(t, other, "B")
 	w = httptest.NewRecorder()
 	testCtx.apiServer.DownloadReport(w, reportRequest(http.MethodGet, "/api/reports/1/download", nil, *other, vars))
 	if w.Code != http.StatusNotFound {
-		t.Fatalf("expected 404 for another user, got %d", w.Code)
+		t.Fatalf("expected 404 for another team, got %d", w.Code)
 	}
 
 	// A record pointing outside the storage directory is refused

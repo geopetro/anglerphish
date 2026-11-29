@@ -419,10 +419,13 @@ function saveCustomURLTemplate() {
 }
 
 $(document).ready(function () {
+    hideForBuilders("#launchButton, #launchDraftButton")
     // Set Select2 defaults to match the campaigns page
     $.fn.select2.defaults.set("width", "100%");
     $.fn.select2.defaults.set("dropdownParent", $("#modal_body"));
     $.fn.select2.defaults.set("theme", "bootstrap");
+    $.fn.select2.defaults.set("templateResult", pickerOption);
+    $.fn.select2.defaults.set("templateSelection", pickerOption);
     $.fn.select2.defaults.set("sorter", function (data) {
         return data.sort(function (a, b) {
             if (a.text.toLowerCase() > b.text.toLowerCase()) {
@@ -577,7 +580,10 @@ $(document).ready(function () {
         order: [
             [1, "desc"]
         ],
-        autoWidth: false
+        autoWidth: false,
+        drawCallback: function () {
+            hideForBuilders("#campaignSetTable button[onclick^='completeCampaignSet'], #campaignSetTable button[onclick^='deleteCampaignSet'], #campaignSetTable button[onclick^='prepareLaunchDraft']")
+        }
     });
 
     // Load the campaign sets
@@ -1098,7 +1104,7 @@ function loadCampaignSets() {
 
                             // If all campaigns are completed but the campaign set is not marked as completed,
                             // automatically mark the campaign set as completed
-                            if (allCampaignsCompleted && !isCompleted) {
+                            if (allCampaignsCompleted && !isCompleted && canSend()) {
                                 // Call the API to mark the campaign set as completed
                                 api.campaignSetId.complete(campaignSet.id)
                                     .success(function () {
@@ -1196,7 +1202,7 @@ function loadCampaignSets() {
 
                             // If all campaigns are completed but the campaign set is not marked as completed,
                             // automatically mark the campaign set as completed
-                            if (allCampaignsCompleted && !isCompleted) {
+                            if (allCampaignsCompleted && !isCompleted && canSend()) {
                                 // Call the API to mark the campaign set as completed
                                 api.campaignSetId.complete(campaignSet.id)
                                     .success(function () {
@@ -1535,9 +1541,10 @@ function loadOptionsForCampaign(index) {
         campaignOptionDataPromise = new Promise((resolve) => {
             let completed = 0;
             const data = {};
-            const total = 6;
+            const total = 7;
             const done = () => { if (++completed === total) resolve(data); };
 
+            loadTeamUsers().then(users => { data.users = users; done(); });
             api.pages.get().success(pages => { data.pages = pages; done(); });
             api.templates.get().success(templates => { data.templates = templates; done(); });
             api.smsTemplates.get().success(templates => { data.smsTemplates = templates; done(); });
@@ -1548,29 +1555,36 @@ function loadOptionsForCampaign(index) {
     }
 
     return campaignOptionDataPromise.then(data => {
+        [data.pages, data.templates, data.smsTemplates, data.smtp, data.sms, data.groups].forEach(list => {
+            if (list && !list.marked) {
+                markDuplicateNames(list, data.users)
+                list.marked = true
+            }
+        });
+        const opt = (i, extra) => `<option value="${i.id}"${extra || ""} data-suffix="${escapeHtml(i.dup_suffix)}">${escapeHtml(i.name)}</option>`;
         const $page = $(`#campaign_page_${index}`);
         $page.empty().append("<option></option>");
-        data.pages.forEach(p => $page.append(`<option value="${p.id}">${p.name}</option>`));
+        data.pages.forEach(p => $page.append(opt(p)));
 
         const $tmpl = $(`#template_${index}`);
         $tmpl.empty().append("<option></option>");
-        data.templates.forEach(t => $tmpl.append(`<option value="${t.id}">${t.name}</option>`));
+        data.templates.forEach(t => $tmpl.append(opt(t)));
 
         const $smsTmpl = $(`#sms_template_${index}`);
         $smsTmpl.empty().append("<option></option>");
-        data.smsTemplates.forEach(t => $smsTmpl.append(`<option value="${t.id}">${t.name}</option>`));
+        data.smsTemplates.forEach(t => $smsTmpl.append(opt(t)));
 
         const $profile = $(`#profile_${index}`);
         $profile.empty().append("<option></option>");
-        data.smtp.forEach(p => $profile.append(`<option value="${p.id}">${p.name}</option>`));
+        data.smtp.forEach(p => $profile.append(opt(p)));
 
         const $smsProfile = $(`#sms_profile_${index}`);
         $smsProfile.empty().append("<option></option>");
-        data.sms.forEach(p => $smsProfile.append(`<option value="${p.id}">${p.name}</option>`));
+        data.sms.forEach(p => $smsProfile.append(opt(p)));
 
         const $group = $(`#users_${index}`);
         $group.empty();
-        data.groups.forEach(g => $group.append(`<option value="${g.id}" data-targets="${(g.targets || []).length}">${g.name}</option>`));
+        data.groups.forEach(g => $group.append(opt(g, ` data-targets="${(g.targets || []).length}"`)));
     });
 }
 
@@ -1639,9 +1653,10 @@ var availableOptionsCache = null;
 // Loads the available pages, templates, profiles, and groups
 function loadAvailableOptions() {
     if (availableOptionsCache) return availableOptionsCache;
-    availableOptionsCache = new Promise((resolve) => {
+    availableOptionsCache = loadTeamUsers().then(users => new Promise((resolve) => {
         let completed = 0;
         const total = 6;
+        const opt = (i) => `<option value="${i.id}" data-suffix="${escapeHtml(i.dup_suffix)}">${escapeHtml(i.name)}</option>`;
         const done = () => {
             completed++;
             if (completed === total) resolve();
@@ -1650,13 +1665,14 @@ function loadAvailableOptions() {
         // Load the landing pages
         api.pages.get()
             .success(function (pages) {
+                markDuplicateNames(pages, users);
                 $("#page").empty();
                 $(".campaign-page").empty();
                 $("#page").append("<option></option>");
                 $(".campaign-page").append("<option></option>");
                 $.each(pages, function (i, page) {
-                    $("#page").append(`<option value="${page.id}">${page.name}</option>`);
-                    $(".campaign-page").append(`<option value="${page.id}">${page.name}</option>`);
+                    $("#page").append(opt(page));
+                    $(".campaign-page").append(opt(page));
                 });
                 done();
             })
@@ -1668,10 +1684,11 @@ function loadAvailableOptions() {
         // Load the email templates
         api.templates.get()
             .success(function (templates) {
+                markDuplicateNames(templates, users);
                 $(".email-template").empty();
                 $(".email-template").append("<option></option>");
                 $.each(templates, function (i, template) {
-                    $(".email-template").append(`<option value="${template.id}">${template.name}</option>`);
+                    $(".email-template").append(opt(template));
                 });
                 done();
             })
@@ -1683,10 +1700,11 @@ function loadAvailableOptions() {
         // Load the SMS templates
         api.smsTemplates.get()
             .success(function (templates) {
+                markDuplicateNames(templates, users);
                 $(".sms-template").empty();
                 $(".sms-template").append("<option></option>");
                 $.each(templates, function (i, template) {
-                    $(".sms-template").append(`<option value="${template.id}">${template.name}</option>`);
+                    $(".sms-template").append(opt(template));
                 });
                 done();
             })
@@ -1698,10 +1716,11 @@ function loadAvailableOptions() {
         // Load the email sending profiles
         api.SMTP.get()
             .success(function (profiles) {
+                markDuplicateNames(profiles, users);
                 $(".email-profile").empty();
                 $(".email-profile").append("<option></option>");
                 $.each(profiles, function (i, profile) {
-                    $(".email-profile").append(`<option value="${profile.id}">${profile.name}</option>`);
+                    $(".email-profile").append(opt(profile));
                 });
                 done();
             })
@@ -1713,10 +1732,11 @@ function loadAvailableOptions() {
         // Load the SMS sending profiles
         api.SMS.get()
             .success(function (profiles) {
+                markDuplicateNames(profiles, users);
                 $(".sms-profile").empty();
                 $(".sms-profile").append("<option></option>");
                 $.each(profiles, function (i, profile) {
-                    $(".sms-profile").append(`<option value="${profile.id}">${profile.name}</option>`);
+                    $(".sms-profile").append(opt(profile));
                 });
                 done();
             })
@@ -1728,9 +1748,11 @@ function loadAvailableOptions() {
         // Load the groups
         api.groups.get()
             .success(function (groups) {
+                groups = groups.filter(g => !g.locked);
+                markDuplicateNames(groups, users);
                 $(".groups").empty();
-                $.each(groups.filter(g => !g.locked), function (i, group) {
-                    $(".groups").append(`<option value="${group.id}">${group.name}</option>`);
+                $.each(groups, function (i, group) {
+                    $(".groups").append(opt(group));
                 });
                 done();
             })
@@ -1738,7 +1760,7 @@ function loadAvailableOptions() {
                 console.error("Error loading groups");
                 done();
             });
-    });
+    }));
     return availableOptionsCache;
 }
 
@@ -1836,13 +1858,8 @@ function launchCampaignSet() {
                 return false;
             }
 
-            // Create template and smtp objects with names
-            campaign.template = {
-                name: templateSelect.find(`option[value="${templateId}"]`).text()
-            };
-            campaign.smtp = {
-                name: smtpSelect.find(`option[value="${smtpId}"]`).text()
-            };
+            campaign.template = { id: parseInt(templateId, 10) };
+            campaign.smtp = { id: parseInt(smtpId, 10) };
         } else if (campaign.type === "sms") {
             const smsTemplateSelect = $(this).find(".sms-template");
             const smsProfileSelect = $(this).find(".sms-profile");
@@ -1858,16 +1875,10 @@ function launchCampaignSet() {
                 return false;
             }
 
-            // Create sms_template and sms objects with names
-            campaign.sms_template = {
-                name: smsTemplateSelect.find(`option[value="${smsTemplateId}"]`).text()
-            };
-            campaign.sms = {
-                name: smsProfileSelect.find(`option[value="${smsProfileId}"]`).text()
-            };
+            campaign.sms_template = { id: parseInt(smsTemplateId, 10) };
+            campaign.sms = { id: parseInt(smsProfileId, 10) };
         }
 
-        // Get the groups as objects with names
         const groupSelect = $(this).find(".groups");
         const groupIds = groupSelect.val();
 
@@ -1876,13 +1887,8 @@ function launchCampaignSet() {
             return false;
         }
 
-        // Convert group IDs to group objects with names
-        campaign.groups = [];
-        groupIds.forEach(function (id) {
-            const groupOption = groupSelect.find(`option[value="${id}"]`);
-            campaign.groups.push({
-                name: groupOption.text()
-            });
+        campaign.groups = groupIds.map(function (id) {
+            return { id: parseInt(id, 10) };
         });
 
         // Apply shared settings based on individual checkboxes
@@ -1896,11 +1902,7 @@ function launchCampaignSet() {
                 return false;
             }
             
-            // Create page object with name from shared settings
-            const pageSelect = $("#page");
-            campaign.page = {
-                name: pageSelect.find(`option[value="${page_id}"]`).text()
-            };
+            campaign.page = { id: parseInt(page_id, 10) };
             needsPageId = false;
         }
         
@@ -1949,10 +1951,7 @@ function launchCampaignSet() {
                     return false;
                 }
                 
-                // Create page object with name
-                campaign.page = {
-                    name: pageSelect.find(`option[value="${pageId}"]`).text()
-                };
+                campaign.page = { id: parseInt(pageId, 10) };
             }
             
             // Handle campaign-specific URL if not using shared URL
@@ -2020,10 +2019,7 @@ function launchCampaignSet() {
 
     // Add page object if using shared page
     if (useSharedPage && page_id) {
-        const pageSelect = $("#page");
-        campaignSet.page = {
-            name: pageSelect.find(`option[value="${page_id}"]`).text()
-        };
+        campaignSet.page = { id: parseInt(page_id, 10) };
     }
 
 // Show the launch confirmation modal

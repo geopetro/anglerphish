@@ -24,6 +24,7 @@ type IMAP struct {
 	Id                          int64     `json:"id" gorm:"primary_key;auto_increment"`
 	Name                        string    `json:"name"`
 	UserId                      int64     `json:"user_id" gorm:"column:user_id"`
+	TeamId                      int64     `json:"-" gorm:"column:team_id"`
 	Enabled                     bool      `json:"enabled"`
 	Host                        string    `json:"host"`
 	Port                        uint16    `json:"port,string,omitempty"`
@@ -113,11 +114,11 @@ func (im *IMAP) Validate() error {
 	return nil
 }
 
-// GetIMAP returns all IMAP servers owned by the given user.
-func GetIMAP(uid int64) ([]IMAP, error) {
+// GetIMAP returns all IMAP servers of the scope's team.
+func GetIMAP(s Scope) ([]IMAP, error) {
 	im := []IMAP{}
 	count := 0
-	err := db.Where("user_id=?", uid).Find(&im).Count(&count).Error
+	err := db.Where("team_id=?", s.TeamId).Find(&im).Count(&count).Error
 
 	if err != nil {
 		log.Error(err)
@@ -126,10 +127,18 @@ func GetIMAP(uid int64) ([]IMAP, error) {
 	return im, nil
 }
 
-// GetIMAPById returns a specific IMAP configuration by ID for a user.
-func GetIMAPById(id int64, uid int64) (IMAP, error) {
+// GetAllIMAPIds returns id, team_id and enabled of every IMAP config whose team exists. For the background monitor only.
+func GetAllIMAPIds() ([]IMAP, error) {
+	im := []IMAP{}
+	err := db.Select("imap.id, imap.team_id, imap.enabled").
+		Joins("JOIN teams ON teams.id = imap.team_id").Find(&im).Error
+	return im, err
+}
+
+// GetIMAPById returns a specific IMAP configuration by ID in the scope's team.
+func GetIMAPById(id int64, s Scope) (IMAP, error) {
 	im := IMAP{}
-	err := db.Where("id=? AND user_id=?", id, uid).First(&im).Error
+	err := db.Where("id=? AND team_id=?", id, s.TeamId).First(&im).Error
 	if err != nil {
 		log.Error(err)
 		return im, err
@@ -137,16 +146,17 @@ func GetIMAPById(id int64, uid int64) (IMAP, error) {
 	return im, nil
 }
 
-// PostIMAP creates a new IMAP configuration for a user in the database.
-func PostIMAP(im *IMAP, uid int64) error {
+// PostIMAP creates a new IMAP configuration in the scope's team.
+func PostIMAP(im *IMAP, s Scope) error {
+	im.Id = 0
 	err := im.Validate()
 	if err != nil {
 		log.Error(err)
 		return err
 	}
 
-	// Make sure the user ID is set correctly
-	im.UserId = uid
+	im.TeamId = s.TeamId
+	im.UserId = s.UserId
 
 	// Add a default name if none provided
 	if im.Name == "" {
@@ -162,8 +172,8 @@ func PostIMAP(im *IMAP, uid int64) error {
 }
 
 // UpdateIMAP updates an existing IMAP configuration in the database.
-func UpdateIMAP(im *IMAP, uid int64) error {
-	if err := im.FillStoredPassword(uid); err != nil {
+func UpdateIMAP(im *IMAP, s Scope) error {
+	if err := im.FillStoredPassword(s); err != nil {
 		log.Error(err)
 		return err
 	}
@@ -176,11 +186,10 @@ func UpdateIMAP(im *IMAP, uid int64) error {
 	// Add a signal to force IMAP monitor to recognize the changes right away
 	im.ModifiedDate = time.Now().UTC()
 
-	// Ensure the user can only update their own IMAP configurations
 	existingIm := IMAP{}
-	err = db.Where("id=? AND user_id=?", im.Id, uid).First(&existingIm).Error
+	err = db.Where("id=? AND team_id=?", im.Id, s.TeamId).First(&existingIm).Error
 	if err != nil {
-		log.Errorf("Cannot find IMAP configuration %d for user %d", im.Id, uid)
+		log.Errorf("Cannot find IMAP configuration %d for team %d", im.Id, s.TeamId)
 		return err
 	}
 
@@ -189,8 +198,8 @@ func UpdateIMAP(im *IMAP, uid int64) error {
 		log.Infof("IMAP configuration %d enabled status changing from %v to %v", im.Id, existingIm.Enabled, im.Enabled)
 	}
 
-	// Update the configuration, keeping the user ID the same
-	im.UserId = uid
+	im.TeamId = existingIm.TeamId
+	im.UserId = existingIm.UserId
 	im.ModifiedDate = time.Now().UTC()
 
 	// A map update skips the BeforeSave hook, so encrypt here.
@@ -221,7 +230,7 @@ func UpdateIMAP(im *IMAP, uid int64) error {
 		"modified_date":                  im.ModifiedDate,
 	}
 
-	err = db.Model(&IMAP{}).Where("id=? AND user_id=?", im.Id, uid).Updates(updateMap).Error
+	err = db.Model(&IMAP{}).Where("id=? AND team_id=?", im.Id, s.TeamId).Updates(updateMap).Error
 	if err != nil {
 		log.Error("Unable to update IMAP configuration: ", err.Error())
 		return err
@@ -229,7 +238,7 @@ func UpdateIMAP(im *IMAP, uid int64) error {
 
 	// Verify the update was successful by retrieving the updated record
 	updatedIm := IMAP{}
-	err = db.Where("id=? AND user_id=?", im.Id, uid).First(&updatedIm).Error
+	err = db.Where("id=? AND team_id=?", im.Id, s.TeamId).First(&updatedIm).Error
 	if err != nil {
 		log.Errorf("Error verifying IMAP update: %v", err)
 		return err
@@ -253,14 +262,14 @@ func (im IMAP) MarshalJSON() ([]byte, error) {
 	return json.Marshal(p)
 }
 
-// FillStoredPassword sets an empty password from the user's own saved
+// FillStoredPassword sets an empty password from the team's saved
 // configuration, matched by id, since the form never receives it.
-func (im *IMAP) FillStoredPassword(uid int64) error {
+func (im *IMAP) FillStoredPassword(s Scope) error {
 	if im.Id == 0 || im.Password != "" {
 		return nil
 	}
 	var rows []IMAP
-	if err := db.Where("id=? AND user_id=?", im.Id, uid).Limit(1).Find(&rows).Error; err != nil {
+	if err := db.Where("id=? AND team_id=?", im.Id, s.TeamId).Limit(1).Find(&rows).Error; err != nil {
 		return err
 	}
 	if len(rows) > 0 {
@@ -270,17 +279,17 @@ func (im *IMAP) FillStoredPassword(uid int64) error {
 }
 
 // DeleteIMAPById deletes a specific IMAP configuration by ID.
-func DeleteIMAPById(id int64, uid int64) error {
-	err := db.Where("id=? AND user_id=?", id, uid).Delete(&IMAP{}).Error
+func DeleteIMAPById(id int64, s Scope) error {
+	err := db.Where("id=? AND team_id=?", id, s.TeamId).Delete(&IMAP{}).Error
 	if err != nil {
 		log.Error(err)
 	}
 	return err
 }
 
-// DeleteIMAP deletes all IMAP configurations for a user (for backwards compatibility).
-func DeleteIMAP(uid int64) error {
-	err := db.Where("user_id=?", uid).Delete(&IMAP{}).Error
+// DeleteIMAP deletes all IMAP configurations of the scope's team (for backwards compatibility).
+func DeleteIMAP(s Scope) error {
+	err := db.Where("team_id=?", s.TeamId).Delete(&IMAP{}).Error
 	if err != nil {
 		log.Error(err)
 	}

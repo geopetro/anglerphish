@@ -10,6 +10,7 @@ import (
 type NonCampaignReport struct {
 	Id              int64     `json:"id" gorm:"primary_key:yes"`
 	UserId          int64     `json:"user_id"`
+	TeamId          int64     `json:"-" gorm:"column:team_id"`
 	ImapId          int64     `json:"imap_id"`
 	ReporterEmail   string    `json:"reporter_email"`
 	Subject         string    `json:"subject"`
@@ -21,7 +22,7 @@ type NonCampaignReport struct {
 
 // NonCampaignStats represents aggregated statistics about non-campaign reports
 type NonCampaignStats struct {
-	UserId         int64     `json:"user_id" gorm:"primary_key:yes"`
+	TeamId         int64     `json:"-" gorm:"column:team_id;primary_key"`
 	ReportCount    int       `json:"report_count"`
 	LastReportedAt time.Time `json:"last_reported_at"`
 }
@@ -38,13 +39,14 @@ func (n NonCampaignStats) TableName() string {
 
 // RecordNonCampaignReport creates a new record for a non-campaign email report
 // and updates the stats table
-func RecordNonCampaignReport(userId int64, imapId int64, reporterEmail string, subject string, uid int64, uidValidity int64, messageId string) error {
+func RecordNonCampaignReport(s Scope, imapId int64, reporterEmail string, subject string, uid int64, uidValidity int64, messageId string) error {
 	// Begin transaction
 	tx := db.Begin()
 
 	// Create report record
 	report := &NonCampaignReport{
-		UserId:          userId,
+		UserId:          s.UserId,
+		TeamId:          s.TeamId,
 		ImapId:          imapId,
 		ReporterEmail:   reporterEmail,
 		Subject:         subject,
@@ -62,12 +64,12 @@ func RecordNonCampaignReport(userId int64, imapId int64, reporterEmail string, s
 
 	// Update stats table - try to find existing stats first
 	var stats NonCampaignStats
-	err := tx.Where("user_id = ?", userId).First(&stats).Error
+	err := tx.Where("team_id = ?", s.TeamId).First(&stats).Error
 
 	if err != nil {
 		// No existing stats, create a new record
 		stats = NonCampaignStats{
-			UserId:         userId,
+			TeamId:         s.TeamId,
 			ReportCount:    1,
 			LastReportedAt: time.Now().UTC(),
 		}
@@ -90,17 +92,17 @@ func RecordNonCampaignReport(userId int64, imapId int64, reporterEmail string, s
 	return tx.Commit().Error
 }
 
-// GetNonCampaignStats retrieves the non-campaign report statistics for a user
-func GetNonCampaignStats(userId int64) (NonCampaignStats, error) {
+// GetNonCampaignStats retrieves the non-campaign report statistics of the scope's team
+func GetNonCampaignStats(s Scope) (NonCampaignStats, error) {
 	stats := NonCampaignStats{}
-	err := db.Where("user_id = ?", userId).First(&stats).Error
+	err := db.Where("team_id = ?", s.TeamId).First(&stats).Error
 
 	// Check if the error is "record not found"
 	if err != nil && err.Error() == "record not found" {
 		// Return a default empty stats object instead of an error
-		log.Infof("No non-campaign stats found for user %d, returning empty stats", userId)
+		log.Infof("No non-campaign stats found for team %d, returning empty stats", s.TeamId)
 		return NonCampaignStats{
-			UserId:         userId,
+			TeamId:         s.TeamId,
 			ReportCount:    0,
 			LastReportedAt: time.Time{}, // Zero time
 		}, nil
@@ -109,11 +111,11 @@ func GetNonCampaignStats(userId int64) (NonCampaignStats, error) {
 	return stats, err
 }
 
-// GetRecentNonCampaignReports retrieves the most recent non-campaign reports for a user
+// GetRecentNonCampaignReports retrieves the most recent non-campaign reports of the scope's team
 // If imapId is > 0, only returns reports from that specific IMAP configuration
-func GetRecentNonCampaignReports(userId int64, limit int, imapId int64) ([]NonCampaignReport, error) {
+func GetRecentNonCampaignReports(s Scope, limit int, imapId int64) ([]NonCampaignReport, error) {
 	reports := []NonCampaignReport{}
-	query := db.Where("user_id = ?", userId)
+	query := db.Where("team_id = ?", s.TeamId)
 
 	// Filter by IMAP ID if specified
 	if imapId > 0 {
@@ -126,14 +128,14 @@ func GetRecentNonCampaignReports(userId int64, limit int, imapId int64) ([]NonCa
 	return reports, err
 }
 
-// ClearNonCampaignReports deletes all non-campaign reports for a user
+// ClearNonCampaignReports deletes all non-campaign reports of the scope's team
 // If imapId is > 0, only deletes reports from that specific IMAP configuration
-func ClearNonCampaignReports(userId int64, imapId int64) error {
+func ClearNonCampaignReports(s Scope, imapId int64) error {
 	// Begin transaction
 	tx := db.Begin()
 
 	// Build the query
-	query := tx.Where("user_id = ?", userId)
+	query := tx.Where("team_id = ?", s.TeamId)
 
 	// Filter by IMAP ID if specified
 	if imapId > 0 {
@@ -150,7 +152,7 @@ func ClearNonCampaignReports(userId int64, imapId int64) error {
 	// Update stats if needed
 	if imapId == 0 {
 		// If clearing all reports, reset the stats
-		if err := tx.Model(&NonCampaignStats{}).Where("user_id = ?", userId).
+		if err := tx.Model(&NonCampaignStats{}).Where("team_id = ?", s.TeamId).
 			Updates(map[string]interface{}{
 				"report_count": 0,
 			}).Error; err != nil {
@@ -161,14 +163,14 @@ func ClearNonCampaignReports(userId int64, imapId int64) error {
 	} else {
 		// If clearing only specific IMAP reports, recalculate the count
 		var count int64
-		if err := tx.Model(&NonCampaignReport{}).Where("user_id = ?", userId).Count(&count).Error; err != nil {
+		if err := tx.Model(&NonCampaignReport{}).Where("team_id = ?", s.TeamId).Count(&count).Error; err != nil {
 			tx.Rollback()
 			log.Errorf("Failed to count remaining non-campaign reports: %v", err)
 			return err
 		}
 
 		// Update the stats with the new count
-		if err := tx.Model(&NonCampaignStats{}).Where("user_id = ?", userId).
+		if err := tx.Model(&NonCampaignStats{}).Where("team_id = ?", s.TeamId).
 			Updates(map[string]interface{}{
 				"report_count": count,
 			}).Error; err != nil {
@@ -182,7 +184,7 @@ func ClearNonCampaignReports(userId int64, imapId int64) error {
 }
 
 // DeleteNonCampaignReportsByIds deletes specific non-campaign reports by their IDs
-func DeleteNonCampaignReportsByIds(userId int64, ids []int64) error {
+func DeleteNonCampaignReportsByIds(s Scope, ids []int64) error {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -190,8 +192,7 @@ func DeleteNonCampaignReportsByIds(userId int64, ids []int64) error {
 	// Begin transaction
 	tx := db.Begin()
 
-	// Delete specified reports (only if they belong to the user)
-	if err := tx.Where("user_id = ? AND id IN (?)", userId, ids).Delete(&NonCampaignReport{}).Error; err != nil {
+	if err := tx.Where("team_id = ? AND id IN (?)", s.TeamId, ids).Delete(&NonCampaignReport{}).Error; err != nil {
 		tx.Rollback()
 		log.Errorf("Failed to delete non-campaign reports: %v", err)
 		return err
@@ -199,14 +200,14 @@ func DeleteNonCampaignReportsByIds(userId int64, ids []int64) error {
 
 	// Recalculate the count
 	var count int64
-	if err := tx.Model(&NonCampaignReport{}).Where("user_id = ?", userId).Count(&count).Error; err != nil {
+	if err := tx.Model(&NonCampaignReport{}).Where("team_id = ?", s.TeamId).Count(&count).Error; err != nil {
 		tx.Rollback()
 		log.Errorf("Failed to count remaining non-campaign reports: %v", err)
 		return err
 	}
 
 	// Update the stats with the new count
-	if err := tx.Model(&NonCampaignStats{}).Where("user_id = ?", userId).
+	if err := tx.Model(&NonCampaignStats{}).Where("team_id = ?", s.TeamId).
 		Updates(map[string]interface{}{
 			"report_count": count,
 		}).Error; err != nil {
@@ -219,12 +220,11 @@ func DeleteNonCampaignReportsByIds(userId int64, ids []int64) error {
 }
 
 // GetImapConfigsWithReports returns a list of IMAP configurations that have non-campaign reports
-func GetImapConfigsWithReports(userId int64) ([]IMAP, error) {
+func GetImapConfigsWithReports(s Scope) ([]IMAP, error) {
 	imaps := []IMAP{}
 
-	// Get all IMAP configurations for this user first
 	var allImaps []IMAP
-	err := db.Where("user_id = ?", userId).Order("name").Find(&allImaps).Error
+	err := db.Where("team_id = ?", s.TeamId).Order("name").Find(&allImaps).Error
 	if err != nil {
 		return imaps, err
 	}
@@ -244,9 +244,9 @@ func GetImapConfigsWithReports(userId int64) ([]IMAP, error) {
 	err = db.Raw(`
 		SELECT imap_id, COUNT(*) as count
 		FROM non_campaign_reports 
-		WHERE user_id = ?
+		WHERE team_id = ?
 		GROUP BY imap_id
-	`, userId).Scan(&imapsWithReports).Error
+	`, s.TeamId).Scan(&imapsWithReports).Error
 
 	if err != nil {
 		return imaps, err
@@ -268,11 +268,10 @@ func GetImapConfigsWithReports(userId int64) ([]IMAP, error) {
 	return imaps, nil
 }
 
-// GetNonCampaignReport retrieves a single report, scoped to its owner.
-// Scoping by user id here means an unauthorized id is indistinguishable from a
-// missing one, which is the behaviour we want.
-func GetNonCampaignReport(id int64, userId int64) (NonCampaignReport, error) {
+// GetNonCampaignReport retrieves a single report of the scope's team.
+// An id of another team is indistinguishable from a missing one.
+func GetNonCampaignReport(id int64, s Scope) (NonCampaignReport, error) {
 	report := NonCampaignReport{}
-	err := db.Where("id = ? AND user_id = ?", id, userId).First(&report).Error
+	err := db.Where("id = ? AND team_id = ?", id, s.TeamId).First(&report).Error
 	return report, err
 }

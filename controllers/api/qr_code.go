@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"strconv"
 
-	ctx "github.com/gophish/gophish/context"
 	"github.com/gophish/gophish/models"
 	"github.com/gorilla/mux"
 )
@@ -45,11 +44,10 @@ func (as *Server) Qr_code(w http.ResponseWriter, r *http.Request) {
 
 // QRCodes returns a list of all QR codes for the current user
 func (as *Server) QRCodes(w http.ResponseWriter, r *http.Request) {
-	// Get the current user ID from the context
-	uid := ctx.Get(r, "user_id").(int64)
+	scope := scopeFrom(r)
 
 	// Get all QR codes for the current user
-	qrcodes, err := models.GetQRCodes(uid)
+	qrcodes, err := models.GetQRCodes(scope)
 	if err != nil {
 		JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusInternalServerError)
 		return
@@ -118,11 +116,10 @@ func (as *Server) CreateQRCode(w http.ResponseWriter, r *http.Request) {
 
 	// If storeInDb is true, save the QR code to the database
 	if storeInDb {
-		// Get the current user ID from the context
-		uid := ctx.Get(r, "user_id").(int64)
+		scope := scopeFrom(r)
 
 		// Save the QR code to the database
-		err = qr.Save(uid)
+		err = qr.Save(scope)
 		if err != nil {
 			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusInternalServerError)
 			return
@@ -146,8 +143,7 @@ func (as *Server) CreateQRCode(w http.ResponseWriter, r *http.Request) {
 
 // DeleteQRCode deletes a QR code from the database
 func (as *Server) DeleteQRCode(w http.ResponseWriter, r *http.Request) {
-	// Get the current user ID from the context
-	uid := ctx.Get(r, "user_id").(int64)
+	scope := scopeFrom(r)
 
 	// Get the QR code ID from the URL
 	vars := mux.Vars(r)
@@ -158,7 +154,7 @@ func (as *Server) DeleteQRCode(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Get the QR code
-	qr, err := models.GetQRCode(id, uid)
+	qr, err := models.GetQRCode(id, scope)
 	if err != nil {
 		JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusInternalServerError)
 		return
@@ -177,8 +173,7 @@ func (as *Server) DeleteQRCode(w http.ResponseWriter, r *http.Request) {
 
 // DownloadQRCode generates a QR code from a saved record and returns it for download
 func (as *Server) DownloadQRCode(w http.ResponseWriter, r *http.Request) {
-	// Get the current user ID from the context
-	uid := ctx.Get(r, "user_id").(int64)
+	scope := scopeFrom(r)
 
 	// Get the QR code ID from the URL
 	vars := mux.Vars(r)
@@ -189,7 +184,7 @@ func (as *Server) DownloadQRCode(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Get the QR code
-	qr, err := models.GetQRCode(id, uid)
+	qr, err := models.GetQRCode(id, scope)
 	if err != nil {
 		JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusInternalServerError)
 		return

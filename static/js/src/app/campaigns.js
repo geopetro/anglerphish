@@ -349,7 +349,7 @@ function launch() {
                 if (campaignType !== "generic") {
                     $("#users").select2("data").forEach(function (group) {
                         groups.push({
-                            name: group.text
+                            id: parseInt(group.id, 10)
                         });
                     });
                 }
@@ -373,7 +373,7 @@ function launch() {
                     urlparam: urlparam,
                     qrsize: $("#qrsize").val(),
                     page: {
-                        name: $("#page").select2("data")[0].text
+                        id: parseInt($("#page").select2("data")[0].id, 10)
                     },
                     basicauth: $('#basicauth').is(":checked"),
                     launch_date: moment($("#launch_date").val(), "MMMM Do YYYY, h:mm a").utc().format(),
@@ -385,17 +385,17 @@ function launch() {
                 // Add type-specific properties
                 if (campaignType === "email") {
                     campaign.template = {
-                        name: $("#template").select2("data")[0].text
+                        id: parseInt($("#template").select2("data")[0].id, 10)
                     };
                     campaign.smtp = {
-                        name: $("#profile").select2("data")[0].text
+                        id: parseInt($("#profile").select2("data")[0].id, 10)
                     };
                 } else if (campaignType === "sms") {
                     campaign.sms_template = {
-                        name: $("#sms_template").select2("data")[0].text
+                        id: parseInt($("#sms_template").select2("data")[0].id, 10)
                     };
                     campaign.sms = {
-                        name: $("#sms_profile").select2("data")[0].text
+                        id: parseInt($("#sms_profile").select2("data")[0].id, 10)
                     };
                 }
                 // Generic campaigns don't need template, smtp, sms_template, or sms
@@ -476,7 +476,7 @@ function copyTrackingUrl() {
 function sendTestEmail() {
     var test_email_request = {
         template: {
-            name: $("#template").select2("data")[0].text
+            id: parseInt($("#template").select2("data")[0].id, 10)
         },
         first_name: $("input[name=to_first_name]").val(),
         last_name: $("input[name=to_last_name]").val(),
@@ -485,10 +485,10 @@ function sendTestEmail() {
         custom: $("input[name=to_custom]").val(),
         url: $("#url").val(),
         page: {
-            name: $("#page").select2("data")[0].text
+            id: parseInt($("#page").select2("data")[0].id, 10)
         },
         smtp: {
-            name: $("#profile").select2("data")[0].text
+            id: parseInt($("#profile").select2("data")[0].id, 10)
         }
     }
     btnHtml = $("#sendTestModalSubmit").html()
@@ -621,137 +621,142 @@ function resendFailed(campaignId) {
 window.resendFailed = resendFailed;
 
 function setupOptions() {
+    var usersPromise = loadTeamUsers()
+    var picker = function (items, build) {
+        usersPromise.then(function (users) {
+            markDuplicateNames(items, users)
+            build()
+        })
+    }
+    var s2Options = function (placeholder, data) {
+        return {
+            placeholder: placeholder,
+            data: data,
+            templateResult: pickerOption,
+            templateSelection: pickerOption,
+        }
+    }
+
     api.groups.summary()
         .success(function (summaries) {
             groups = summaries.groups.filter(function (g) { return !g.locked; })
             if (groups.length == 0) {
                 modalError("No groups found!")
                 return false;
-            } else {
+            }
+            picker(groups, function () {
                 var group_s2 = $.map(groups, function (obj) {
                     obj.text = obj.name
                     obj.title = obj.num_targets + " targets"
                     return obj
                 });
-                $("#users.form-control").select2({
-                    placeholder: "Select Groups",
-                    data: group_s2,
-                });
-            }
+                $("#users.form-control").select2(s2Options("Select Groups", group_s2));
+            })
         });
-    
+
     // Load email templates
     api.templates.get()
         .success(function (templates) {
             if (templates.length == 0) {
                 modalError("No email templates found!")
                 return false
-            } else {
+            }
+            picker(templates, function () {
                 var template_s2 = $.map(templates, function (obj) {
                     obj.text = obj.name
                     return obj
                 });
                 var template_select = $("#template.form-control")
-                template_select.select2({
-                    placeholder: "Select an Email Template",
-                    data: template_s2,
-                });
+                template_select.select2(s2Options("Select an Email Template", template_s2));
                 if (templates.length === 1) {
                     template_select.val(template_s2[0].id)
                     template_select.trigger('change.select2')
                 }
-            }
+            })
         });
-    
+
     // Load SMS templates
     api.smsTemplates.get()
         .success(function (templates) {
             // Only store the templates, don't show error here
             // Error will be shown when switching to SMS campaign type
             if (templates.length > 0) {
-                var template_s2 = $.map(templates, function (obj) {
-                    // select2 uses "text" as the label, so keep the SMS body separately
-                    obj.message_text = obj.text
-                    obj.text = obj.name
-                    return obj
-                });
-                var template_select = $("#sms_template.form-control")
-                template_select.select2({
-                    placeholder: "Select an SMS Template",
-                    data: template_s2,
-                });
-                if (templates.length === 1) {
-                    template_select.val(template_s2[0].id)
-                    template_select.trigger('change.select2')
-                }
+                picker(templates, function () {
+                    var template_s2 = $.map(templates, function (obj) {
+                        // select2 uses "text" as the label, so keep the SMS body separately
+                        obj.message_text = obj.text
+                        obj.text = obj.name
+                        return obj
+                    });
+                    var template_select = $("#sms_template.form-control")
+                    template_select.select2(s2Options("Select an SMS Template", template_s2));
+                    if (templates.length === 1) {
+                        template_select.val(template_s2[0].id)
+                        template_select.trigger('change.select2')
+                    }
+                })
             }
         });
-    
+
     api.pages.get()
         .success(function (pages) {
             if (pages.length == 0) {
                 modalError("No pages found!")
                 return false
-            } else {
+            }
+            picker(pages, function () {
                 var page_s2 = $.map(pages, function (obj) {
                     obj.text = obj.name
                     return obj
                 });
                 var page_select = $("#page.form-control")
-                page_select.select2({
-                    placeholder: "Select a Landing Page",
-                    data: page_s2,
-                });
+                page_select.select2(s2Options("Select a Landing Page", page_s2));
                 if (pages.length === 1) {
                     page_select.val(page_s2[0].id)
                     page_select.trigger('change.select2')
                 }
-            }
+            })
         });
-    
+
     // Load email sending profiles
     api.SMTP.get()
         .success(function (profiles) {
             if (profiles.length == 0) {
                 modalError("No email sending profiles found!")
                 return false
-            } else {
+            }
+            picker(profiles, function () {
                 var profile_s2 = $.map(profiles, function (obj) {
                     obj.text = obj.name
                     return obj
                 });
                 var profile_select = $("#profile.form-control")
-                profile_select.select2({
-                    placeholder: "Select an Email Sending Profile",
-                    data: profile_s2,
-                }).select2("val", profile_s2[0]);
+                profile_select.select2(s2Options("Select an Email Sending Profile", profile_s2)).select2("val", profile_s2[0]);
                 if (profiles.length === 1) {
                     profile_select.val(profile_s2[0].id)
                     profile_select.trigger('change.select2')
                 }
-            }
+            })
         });
-    
+
     // Load SMS sending profiles
     api.SMS.get()
         .success(function (profiles) {
             if (profiles.length == 0) {
                 return false
-            } else {
+            }
+            picker(profiles, function () {
                 var profile_s2 = $.map(profiles, function (obj) {
                     obj.text = obj.name
                     return obj
                 });
                 var profile_select = $("#sms_profile.form-control")
-                profile_select.select2({
-                    placeholder: "Select an SMS Sending Profile",
-                    data: profile_s2,
-                }).select2("val", profile_s2[0]);
+                profile_select.select2(s2Options("Select an SMS Sending Profile", profile_s2)).select2("val", profile_s2[0]);
                 if (profiles.length === 1) {
                     profile_select.val(profile_s2[0].id)
                     profile_select.trigger('change.select2')
                 }
-            }
+            })
         });
 }
 
@@ -1277,6 +1282,7 @@ function highlightMissingFields(missing) {
 }
 
 $(document).ready(function () {
+    hideForBuilders("#completeSelectedCampaigns, #deleteSelectedCampaigns, #launchButton, #cmp_send_test_btn, button[onclick=\"edit('new')\"]")
     // URL length indicator updates
     $("#url").on('input', updateURLLengthIndicator);
     $("#urlparam").on('input', updateURLLengthIndicator);
@@ -1611,7 +1617,7 @@ $(document).ready(function () {
                     var tableType = campaign.status == 'Completed' ? 'archived' : 'active';
                     
                     var resendBtn = '';
-                    if ((campaign.type === 'email' || campaign.type === 'sms') && campaign.status === 'In progress' && campaign.stats && campaign.stats.error > 0) {
+                    if (canSend() && (campaign.type === 'email' || campaign.type === 'sms') && campaign.status === 'In progress' && campaign.stats && campaign.stats.error > 0) {
                         var resendTooltip = campaign.type === 'sms' ? 'Resend Failed Messages' : 'Resend Failed Emails';
                         resendBtn = "<button class='btn btn-warning' onclick='resendFailed(" + campaign.id + ")' data-toggle='tooltip' data-placement='left' title='" + resendTooltip + "'><i class='fa fa-repeat'></i></button>";
                     }
@@ -1625,12 +1631,12 @@ $(document).ready(function () {
                     <a class='btn btn-primary' href='/campaigns/" + campaign.id + "' data-toggle='tooltip' data-placement='left' title='View Results'>\
                     <i class='fa fa-bar-chart'></i>\
                     </a>\
-                    <span data-toggle='modal' data-backdrop='static' data-target='#modal'><button class='btn btn-primary' data-toggle='tooltip' data-placement='left' title='Copy Campaign' onclick='copy(" + i + ")'>\
+                    " + (canSend() ? "<span data-toggle='modal' data-backdrop='static' data-target='#modal'><button class='btn btn-primary' data-toggle='tooltip' data-placement='left' title='Copy Campaign' onclick='copy(" + i + ")'>\
                     <i class='fa fa-copy'></i>\
                     </button></span>\
                     <button class='btn btn-danger' onclick='deleteCampaign(" + i + ")' data-toggle='tooltip' data-placement='left' title='Delete Campaign'>\
                     <i class='fa fa-trash-o'></i>\
-                    </button></div>"
+                    </button>" : "") + "</div>"
                     ]
                     if (campaign.status == 'Completed') {
                         rows['archived'].push(row)

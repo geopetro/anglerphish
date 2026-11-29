@@ -6,19 +6,17 @@ import (
 	"strconv"
 	"time"
 
-	ctx "github.com/gophish/gophish/context"
 	log "github.com/gophish/gophish/logger"
 	"github.com/gophish/gophish/mailer"
 	"github.com/gophish/gophish/models"
 	"github.com/gorilla/mux"
-	"github.com/jinzhu/gorm"
 )
 
 // SMSProfiles handles requests for the /api/sms/ endpoint
 func (as *Server) SMSProfiles(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == "GET":
-		ss, err := models.GetSMSs(ctx.Get(r, "user_id").(int64))
+		ss, err := models.GetSMSs(scopeFrom(r))
 		if err != nil {
 			log.Error(err)
 		}
@@ -32,23 +30,14 @@ func (as *Server) SMSProfiles(w http.ResponseWriter, r *http.Request) {
 			JSONResponse(w, models.Response{Success: false, Message: "Invalid request"}, http.StatusBadRequest)
 			return
 		}
-		// Check to make sure the name is unique
-		existingProfile, err := models.GetSMSByName(s.Name, ctx.Get(r, "user_id").(int64))
-		if err != nil && err != gorm.ErrRecordNotFound {
-			// This is an unexpected error
-			log.Error(err)
-			JSONResponse(w, models.Response{Success: false, Message: "Error checking SMS profile name"}, http.StatusInternalServerError)
-			return
-		}
-
-		// If we found a profile with the same name, return a conflict error
-		if err == nil && existingProfile.Id != 0 {
-			JSONResponse(w, models.Response{Success: false, Message: "SMS profile name already in use"}, http.StatusConflict)
-			return
-		}
 		s.ModifiedDate = time.Now().UTC()
-		s.UserId = ctx.Get(r, "user_id").(int64)
+		s.TeamId = scopeFrom(r).TeamId
+		s.UserId = scopeFrom(r).UserId
 		err = models.PostSMS(&s)
+		if err == models.ErrSMSNameInUse {
+			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusConflict)
+			return
+		}
 		if err != nil {
 			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusInternalServerError)
 			return
@@ -62,7 +51,7 @@ func (as *Server) SMSProfiles(w http.ResponseWriter, r *http.Request) {
 func (as *Server) SMSProfile(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	id, _ := strconv.ParseInt(vars["id"], 0, 64)
-	s, err := models.GetSMS(id, ctx.Get(r, "user_id").(int64))
+	s, err := models.GetSMS(id, scopeFrom(r))
 	if err != nil {
 		JSONResponse(w, models.Response{Success: false, Message: "SMS profile not found"}, http.StatusNotFound)
 		return
@@ -71,7 +60,7 @@ func (as *Server) SMSProfile(w http.ResponseWriter, r *http.Request) {
 	case r.Method == "GET":
 		JSONResponse(w, s, http.StatusOK)
 	case r.Method == "DELETE":
-		err = models.DeleteSMS(id, ctx.Get(r, "user_id").(int64))
+		err = models.DeleteSMS(id, scopeFrom(r))
 		if err != nil {
 			JSONResponse(w, models.Response{Success: false, Message: "Error deleting SMS profile"}, http.StatusInternalServerError)
 			return
@@ -87,7 +76,7 @@ func (as *Server) SMSProfile(w http.ResponseWriter, r *http.Request) {
 			JSONResponse(w, models.Response{Success: false, Message: "/:id and /:sms_id mismatch"}, http.StatusBadRequest)
 			return
 		}
-		if err := s.FillStoredSecrets(ctx.Get(r, "user_id").(int64)); err != nil {
+		if err := s.FillStoredSecrets(scopeFrom(r)); err != nil {
 			JSONResponse(w, models.Response{Success: false, Message: "Error loading SMS profile"}, http.StatusInternalServerError)
 			return
 		}
@@ -97,8 +86,13 @@ func (as *Server) SMSProfile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.ModifiedDate = time.Now().UTC()
-		s.UserId = ctx.Get(r, "user_id").(int64)
+		s.TeamId = scopeFrom(r).TeamId
+		s.UserId = scopeFrom(r).UserId
 		err = models.PutSMS(&s)
+		if err == models.ErrSMSNameInUse {
+			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusConflict)
+			return
+		}
 		if err != nil {
 			JSONResponse(w, models.Response{Success: false, Message: "Error updating SMS profile"}, http.StatusInternalServerError)
 			return
@@ -112,7 +106,7 @@ func (as *Server) SMSProfile(w http.ResponseWriter, r *http.Request) {
 func (as *Server) SMSProfileBalance(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	id, _ := strconv.ParseInt(vars["id"], 0, 64)
-	s, err := models.GetSMS(id, ctx.Get(r, "user_id").(int64))
+	s, err := models.GetSMS(id, scopeFrom(r))
 	if err != nil {
 		JSONResponse(w, models.Response{Success: false, Message: "SMS profile not found"}, http.StatusNotFound)
 		return

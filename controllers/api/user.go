@@ -29,11 +29,23 @@ var ErrInsufficientPermission = errors.New("permission denied")
 
 // userRequest is the payload which represents the creation of a new user.
 type userRequest struct {
-	Username               string `json:"username"`
-	Password               string `json:"password"`
-	Role                   string `json:"role"`
-	PasswordChangeRequired bool   `json:"password_change_required"`
-	AccountLocked          bool   `json:"account_locked"`
+	Username               string              `json:"username"`
+	Password               string              `json:"password"`
+	Role                   string              `json:"role"`
+	PasswordChangeRequired bool                `json:"password_change_required"`
+	AccountLocked          bool                `json:"account_locked"`
+	Teams                  []models.TeamMember `json:"teams"`
+}
+
+// userResponse is a user with their team memberships.
+type userResponse struct {
+	models.User
+	Teams []models.TeamMember `json:"teams"`
+}
+
+func newUserResponse(u models.User) (userResponse, error) {
+	ms, err := models.GetUserMemberships(u.Id)
+	return userResponse{User: u, Teams: ms}, err
 }
 
 func (ur *userRequest) Validate(existingUser *models.User) error {
@@ -73,7 +85,16 @@ func (as *Server) Users(w http.ResponseWriter, r *http.Request) {
 			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusInternalServerError)
 			return
 		}
-		JSONResponse(w, us, http.StatusOK)
+		out := make([]userResponse, 0, len(us))
+		for _, u := range us {
+			resp, err := newUserResponse(u)
+			if err != nil {
+				JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusInternalServerError)
+				return
+			}
+			out = append(out, resp)
+		}
+		JSONResponse(w, out, http.StatusOK)
 		return
 	case r.Method == "POST":
 		ur := &userRequest{}
@@ -102,6 +123,19 @@ func (as *Server) Users(w http.ResponseWriter, r *http.Request) {
 			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusInternalServerError)
 			return
 		}
+		teams := ur.Teams
+		if len(teams) == 0 && role.Slug != models.RoleAdmin {
+			dt, err := models.GetDefaultTeam()
+			if err != nil {
+				JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusInternalServerError)
+				return
+			}
+			teams = []models.TeamMember{{TeamId: dt.Id, Role: models.TeamRoleOperator}}
+		}
+		if err = models.ValidateMemberships(teams); err != nil {
+			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusBadRequest)
+			return
+		}
 		user := models.User{
 			Username:               ur.Username,
 			Hash:                   hash,
@@ -116,7 +150,16 @@ func (as *Server) Users(w http.ResponseWriter, r *http.Request) {
 			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusInternalServerError)
 			return
 		}
-		JSONResponse(w, user, http.StatusOK)
+		if err = models.SetUserTeams(user.Id, teams); err != nil {
+			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusInternalServerError)
+			return
+		}
+		resp, err := newUserResponse(user)
+		if err != nil {
+			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusInternalServerError)
+			return
+		}
+		JSONResponse(w, resp, http.StatusOK)
 		return
 	}
 }
@@ -146,7 +189,12 @@ func (as *Server) User(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case r.Method == "GET":
-		JSONResponse(w, existingUser, http.StatusOK)
+		resp, err := newUserResponse(existingUser)
+		if err != nil {
+			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusInternalServerError)
+			return
+		}
+		JSONResponse(w, resp, http.StatusOK)
 	case r.Method == "DELETE":
 		err = models.DeleteUser(id)
 		if err != nil {
@@ -168,6 +216,16 @@ func (as *Server) User(w http.ResponseWriter, r *http.Request) {
 			log.Errorf("invalid user request received: %v", err)
 			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusBadRequest)
 			return
+		}
+		if ur.Teams != nil && !hasSystem {
+			JSONResponse(w, models.Response{Success: false, Message: ErrInsufficientPermission.Error()}, http.StatusForbidden)
+			return
+		}
+		if ur.Teams != nil {
+			if err = models.ValidateMemberships(ur.Teams); err != nil {
+				JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusBadRequest)
+				return
+			}
 		}
 		existingUser.Username = ur.Username
 		// Only users with the ModifySystem permission are able to update a
@@ -222,6 +280,17 @@ func (as *Server) User(w http.ResponseWriter, r *http.Request) {
 			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusInternalServerError)
 			return
 		}
-		JSONResponse(w, existingUser, http.StatusOK)
+		if ur.Teams != nil {
+			if err = models.SetUserTeams(existingUser.Id, ur.Teams); err != nil {
+				JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusInternalServerError)
+				return
+			}
+		}
+		resp, err := newUserResponse(existingUser)
+		if err != nil {
+			JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusInternalServerError)
+			return
+		}
+		JSONResponse(w, resp, http.StatusOK)
 	}
 }
